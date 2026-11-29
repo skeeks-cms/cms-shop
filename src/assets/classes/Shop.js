@@ -721,7 +721,8 @@
                     'response': data.response,
                 });
 
-                if (data.response.data.eventData) {
+                //События add/remove (аналитика) — только когда количество действительно изменилось
+                if (data.response.data.eventData && data.response.data.eventData.product) {
                     if (data.response.data.eventData.event == 'add') {
                         self.trigger('add', {
                             'product': data.response.data.eventData.product,

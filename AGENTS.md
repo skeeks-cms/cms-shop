@@ -150,3 +150,16 @@ order-update работает с текущей корзиной, а по shop_o
 настройкой контроллера, а не возвратом setAttributes($data, false) для всего.
 Событие JS remove (аналитика) срабатывает только при eventData.product.
 Проверка исходников: tests/cart-ownership.php.
+
+## События корзины для Метрики (add/remove)
+CartController строит товар события через ShopComponent::cartEventProductData()
+по фактической разнице количества позиции до и после сохранения (с учётом
+measure_ratio и measure_ratio_min), а не по запрошенному количеству. Количество
+в событии всегда положительное, тип add/remove — по знаку разницы; при неизменном
+количестве события нет (eventData без product, JS ничего не шлёт). Цена — цена
+позиции со скидкой (moneyWithDiscount), как в purchase. Дробное количество
+(м², кг) — ShopComponent::ecommerceProductLine(): quantity 1, price на всю сумму,
+количество с единицей в variant. buyOneClick передаёт запрошенное количество
+(своё событие, не add). Проверка: tests/cart-ecommerce-events.php
+<vendor/autoload.php> — правило строки вызовом, договор контроллера и JS по
+исходникам.

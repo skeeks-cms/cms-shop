@@ -21,6 +21,7 @@ use skeeks\cms\shop\models\CmsSite;
 use skeeks\cms\shop\models\ShopBrand;
 use skeeks\cms\shop\models\ShopCollection;
 use skeeks\cms\shop\models\ShopCmsContentElement;
+use skeeks\cms\shop\models\ShopOrderItem;
 use skeeks\cms\shop\models\ShopPersonType;
 use skeeks\cms\shop\models\ShopPartnerLead;
 use skeeks\cms\shop\models\ShopPartnerPayout;
@@ -1242,6 +1243,68 @@ SQL
 
         return $data;
 
+    }
+
+    /**
+     * Товар для события корзины add/remove (Яндекс Метрика, dataLayer) по позиции корзины.
+     *
+     * $quantity — на сколько фактически изменилась позиция после сохранения (знак не важен:
+     * тип события add/remove выбирает вызывающий код по знаку разницы). Количество в событии
+     * всегда положительное. Возвращает null, если количество не изменилось — тогда события нет.
+     * Цена — цена позиции со скидкой, как в purchase; без цены позиции — цена из каталога.
+     *
+     * @param ShopOrderItem $item
+     * @param float         $quantity
+     * @return array|null
+     */
+    static public function cartEventProductData(ShopOrderItem $item, $quantity)
+    {
+        $quantity = round(abs((float)$quantity), 4);
+        if ($quantity <= 0 || !$item->shopProduct || !$item->shopProduct->cmsContentElement) {
+            return null;
+        }
+
+        $productData = static::productDataForJsEvent($item->shopProduct->cmsContentElement);
+
+        $unitPrice = (float)$item->moneyWithDiscount->amount;
+        if ($unitPrice <= 0) {
+            $unitPrice = (float)$productData['price'];
+        }
+
+        return static::ecommerceProductLine($productData, $quantity, $unitPrice, (string)$item->measure_name);
+    }
+
+    /**
+     * Строка товара ecommerce с количеством, которое примет Яндекс Метрика.
+     *
+     * Метрика принимает только целое количество и отбрасывает дробную часть. Целое количество
+     * передаётся как есть с ценой за единицу. Дробное (м², кг) — одной строкой: quantity 1,
+     * price — сумма за всё количество, фактическое количество с единицей — в variant.
+     * Так же строятся товары purchase на странице заказа.
+     *
+     * @param array  $productData данные товара (productDataForJsEvent)
+     * @param float  $quantity    положительное количество
+     * @param float  $unitPrice   цена за единицу
+     * @param string $measureName единица измерения для variant
+     * @return array
+     */
+    static public function ecommerceProductLine(array $productData, $quantity, $unitPrice, $measureName = '')
+    {
+        $quantity = (float)$quantity;
+        $unitPrice = (float)$unitPrice;
+
+        if ($quantity > 0 && abs($quantity - round($quantity)) < 0.0001) {
+            $productData['price'] = $unitPrice;
+            $productData['quantity'] = (int)round($quantity);
+        } else {
+            $productData['price'] = round($unitPrice * $quantity, 2);
+            $productData['quantity'] = 1;
+
+            $quantityText = rtrim(rtrim(number_format($quantity, 4, ',', ' '), '0'), ',');
+            $productData['variant'] = trim($quantityText." ".$measureName);
+        }
+
+        return $productData;
     }
 
     /**

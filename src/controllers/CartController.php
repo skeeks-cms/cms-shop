@@ -564,6 +564,8 @@ class CartController extends Controller
                 ]);
             }
 
+            //Количество до изменения: событие add передаёт фактическую разницу после округлений
+            $oldQuantity = (float)$shopBasket->quantity;
 
             $shopBasket->quantity = $shopBasket->quantity + $quantity;
             if ($product->measure_ratio_min > $shopBasket->quantity) {
@@ -593,14 +595,13 @@ class CartController extends Controller
             \Yii::$app->shop->shopUser->shopOrder->link('cmsSite', \Yii::$app->skeeks->site);
             \Yii::$app->shop->shopUser->shopOrder->refresh();
 
-
-
-
-            $productData = ShopComponent::productDataForJsEvent($product->cmsContentElement);
-            $productData['quantity'] = (float)$quantity;
-            $rr->data = ArrayHelper::merge(\Yii::$app->shop->shopUser->shopOrder->jsonSerialize(), [
-                'product' => $productData,
-            ]);
+            //Событие add (аналитика) — только если позиция сохранена и количество выросло
+            $eventResponse = [];
+            $delta = (float)$shopBasket->quantity - $oldQuantity;
+            if ($rr->success && $delta > 0 && ($productData = ShopComponent::cartEventProductData($shopBasket, $delta))) {
+                $eventResponse['product'] = $productData;
+            }
+            $rr->data = ArrayHelper::merge(\Yii::$app->shop->shopUser->shopOrder->jsonSerialize(), $eventResponse);
 
             return (array)$rr;
         } else {
@@ -666,6 +667,8 @@ class CartController extends Controller
                     ]);
                 }
 
+                //Количество до изменения: событие add передаёт фактическую разницу после округлений
+                $oldQuantity = (float)$shopBasket->quantity;
 
                 $shopBasket->quantity = $shopBasket->quantity + $quantity;
                 if ($product->measure_ratio_min > $shopBasket->quantity) {
@@ -680,7 +683,8 @@ class CartController extends Controller
                 }
 
 
-                if (!$shopBasket->recalculate()->save()) {
+                $isSaved = $shopBasket->recalculate()->save();
+                if (!$isSaved) {
                     $rr->success = false;
                     $rr->message = \Yii::t('skeeks/shop/app', 'Failed to add item to cart');
                 } else {
@@ -690,21 +694,22 @@ class CartController extends Controller
                     $rr->message = \Yii::t('skeeks/shop/app', 'Item added to cart');
                 }
 
-
-
-                $productData = ShopComponent::productDataForJsEvent($product->cmsContentElement);
-                $productData['quantity'] = (float)$quantity;
-                $productsData[] = $productData;
-
+                $delta = (float)$shopBasket->quantity - $oldQuantity;
+                if ($isSaved && $delta > 0 && ($productData = ShopComponent::cartEventProductData($shopBasket, $delta))) {
+                    $productsData[] = $productData;
+                }
             }
 
             \Yii::$app->shop->shopUser->shopOrder->recalculate();
             \Yii::$app->shop->shopUser->shopOrder->link('cmsSite', \Yii::$app->skeeks->site);
             \Yii::$app->shop->shopUser->shopOrder->refresh();
 
-            $rr->data = ArrayHelper::merge(\Yii::$app->shop->shopUser->shopOrder->jsonSerialize(), [
-                'products' => $productsData,
-            ]);
+            //Событие add (аналитика) — только по позициям, где количество выросло
+            $eventResponse = [];
+            if ($productsData) {
+                $eventResponse['products'] = $productsData;
+            }
+            $rr->data = ArrayHelper::merge(\Yii::$app->shop->shopUser->shopOrder->jsonSerialize(), $eventResponse);
 
 
             return (array)$rr;
@@ -784,10 +789,7 @@ class CartController extends Controller
                     $rr->success = true;
                     $rr->message = \Yii::t('skeeks/shop/app', 'Position successfully removed');
 
-                    if ($shopBasket->shopProduct) {
-                        $productData = ShopComponent::productDataForJsEvent($shopBasket->shopProduct->cmsContentElement);
-                        $productData['quantity'] = (float)$shopBasket->quantity;
-
+                    if ($productData = ShopComponent::cartEventProductData($shopBasket, (float)$shopBasket->quantity)) {
                         $eventData['event'] = 'remove';
                         $eventData['product'] = $productData;
                     }
@@ -867,23 +869,8 @@ class CartController extends Controller
                         }
                     }
 
-                    if ($shopBasket->shopProduct) {
-                        $productData = ShopComponent::productDataForJsEvent($shopBasket->shopProduct->cmsContentElement);
-
-                        if ($shopBasket->quantity < $quantity) {
-                            //Стало больше, товары добавлены
-                            $eventData['event'] = 'add';
-                            $productData['quantity'] = $quantity - $shopBasket->quantity;
-
-                        } else {
-                            //Стало меньше товары удалены
-                            $eventData['event'] = 'remove';
-                            $productData['quantity'] = $shopBasket->quantity - $quantity;
-                        }
-
-                        $eventData['product'] = $productData;
-                    }
-
+                    //Количество до изменения: тип и количество события — по фактической разнице после сохранения
+                    $oldQuantity = (float)$shopBasket->quantity;
 
                     $shopBasket->quantity = $quantity;
                     if ($product->measure_ratio_min > $shopBasket->quantity) {
@@ -893,21 +880,25 @@ class CartController extends Controller
                     if ($shopBasket->recalculate()->save()) {
                         $rr->success = true;
                         $rr->message = \Yii::t('skeeks/shop/app', 'Postion successfully updated');
+
+                        //Стало больше — add, меньше — remove; количество не изменилось — события нет
+                        $delta = (float)$shopBasket->quantity - $oldQuantity;
+                        if ($productData = ShopComponent::cartEventProductData($shopBasket, $delta)) {
+                            $eventData['event'] = $delta > 0 ? 'add' : 'remove';
+                            $eventData['product'] = $productData;
+                        }
                     }
 
                 } else {
                     //Удаление товаров из корзины
-                    $eventData['event'] = 'remove';
-                    if ($shopBasket->shopProduct) {
-                        $productData = ShopComponent::productDataForJsEvent($shopBasket->shopProduct->cmsContentElement);
-                        $productData['quantity'] = (float)$shopBasket->quantity;
-                        $eventData['product'] = $productData;
-                    }
-
-
                     if ($shopBasket->delete()) {
                         $rr->success = true;
                         $rr->message = \Yii::t('skeeks/shop/app', 'Position successfully removed');
+
+                        if ($productData = ShopComponent::cartEventProductData($shopBasket, (float)$shopBasket->quantity)) {
+                            $eventData['event'] = 'remove';
+                            $eventData['product'] = $productData;
+                        }
                     }
                 }
             }
