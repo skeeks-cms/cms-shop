@@ -700,31 +700,8 @@ HTML
         /*ArrayHelper::remove($result, "delete");*/
         ArrayHelper::remove($result, "delete-multi");
 
-        if (\Yii::$app->user->can(CmsManager::PERMISSION_ROLE_ADMIN_ACCESS)) {
-            $result['index']['filters']['visibleFilters'][] = 'available_for_user_id';
-            $result['index']['filters']['filtersModel']['attributeDefines'][] = 'available_for_user_id';
-            $result['index']['filters']['filtersModel']['attributeLabels']['available_for_user_id'] = 'Доступны сотруднику';
-            $result['index']['filters']['filtersModel']['rules'][] = ['available_for_user_id', 'integer', 'min' => 1];
-            $result['index']['filters']['filtersModel']['fields']['available_for_user_id'] = [
-                'class' => SelectField::class,
-                'label' => 'Доступны сотруднику',
-                'items' => ArrayHelper::map(CmsUser::find()->isWorker()->all(), 'id', 'asText'),
-                'on apply' => function (QueryFiltersEvent $e) {
-                    if (!\Yii::$app->user->can(CmsManager::PERMISSION_ROLE_ADMIN_ACCESS) || !$e->field->value) {
-                        return;
-                    }
-
-                    $worker = CmsUser::find()->isWorker()->andWhere(['id' => $e->field->value])->one();
-                    if (!$worker) {
-                        $e->dataProvider->query->andWhere('0=1');
-                        return;
-                    }
-
-                    // Add the employee's visibility scope; never replace the viewer's scope.
-                    $e->dataProvider->query->forManager($worker);
-                },
-            ];
-        }
+        // «Доступны сотруднику»: the payments the chosen employee sees (skeeks/cms WorkerVisibilityFilter, administrator only).
+        $result['index'] = \skeeks\cms\crm\WorkerVisibilityFilter::apply($result['index']);
 
         return $result;
     }
