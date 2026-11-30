@@ -173,6 +173,11 @@ class OrderController extends Controller
             throw new UserException('Не создался платеж: '.print_r($shopPayment->errors, true));
         }*/
 
+        //Без способа оплаты (пустой заказ, способ удалён или его модуль не подключён) — 404, а не 500
+        if (!$shopOrder->shopPaySystem || !$shopOrder->shopPaySystem->handler) {
+            throw new NotFoundHttpException('Для этого заказа не выбран способ оплаты.');
+        }
+
         return $shopOrder->shopPaySystem->handler->actionPayOrder($shopOrder);
 
     }
