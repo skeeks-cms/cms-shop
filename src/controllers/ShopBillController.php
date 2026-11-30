@@ -131,17 +131,55 @@ class ShopBillController extends Controller
             throw new NotFoundHttpException('');
         }
 
+        // Отменённый, оплаченный и частично оплаченный счёт в платёжную систему не ведём:
+        // шлюз списал бы полную сумму счёта ещё раз (П4б, решение владельца 30.11.2026).
+        if ($shopBill->closed_at) {
+            return $this->goMessage($shopBill, 'Счёт отменён', 'Этот счёт отменён и не может быть оплачен. Если нужно оплатить услугу, свяжитесь с менеджером.');
+        }
+        if ($shopBill->paid_at) {
+            return $this->goMessage($shopBill, 'Счёт оплачен', 'Этот счёт уже оплачен. Спасибо!');
+        }
+        if ($shopBill->isPartiallyPaid) {
+            $formatter = \Yii::$app->formatter;
+            return $this->goMessage($shopBill, 'Счёт оплачен частично',
+                'По счёту оплачено '.$formatter->asDecimal($shopBill->paidTotal, 2).' '.$shopBill->currency_code
+                .', осталось оплатить '.$formatter->asDecimal($shopBill->remainingAmount, 2).' '.$shopBill->currency_code
+                .'. Онлайн-оплата остатка недоступна — свяжитесь с менеджером, он подскажет, как оплатить.');
+        }
+
         // Счёт заказа оплачивается через оплату заказа (раньше здесь всегда был 404:
         // при переделке потерялось отрицание в проверке «заказ не найден»).
         /** @var $shopOrder ShopOrder|null */
         $shopOrder = $shopBill->shop_order_id ? ShopOrder::find()->where(['id' => $shopBill->shop_order_id])->one() : null;
-
         if ($shopOrder) {
             return $this->redirect($shopOrder->payUrl);
-        } else {
-            if ($shopBill->shopPaySystem && $shopBill->shopPaySystem->handler) {
-                return $shopBill->shopPaySystem->handler->actionPayBill($shopBill);
-            }
         }
+
+        $handler = $shopBill->shopPaySystem ? $shopBill->shopPaySystem->handler : null;
+        if ($handler && method_exists($handler, 'actionPayBill')) {
+            return $handler->actionPayBill($shopBill);
+        }
+
+        // Банковский перевод и другие способы без онлайн-оплаты: реквизиты — на странице счёта.
+        return $this->goMessage($shopBill, 'Онлайн-оплата недоступна', 'Этот счёт нельзя оплатить онлайн. Откройте счёт, чтобы посмотреть способ оплаты и реквизиты.');
+    }
+
+    /**
+     * Понятная страница вместо перехода к оплате.
+     *
+     * @param ShopBill $bill
+     * @param string   $title
+     * @param string   $text
+     * @return string
+     */
+    protected function goMessage(ShopBill $bill, $title, $text)
+    {
+        $this->view->title = $title;
+
+        return $this->render('go-message', [
+            'model' => $bill,
+            'title' => $title,
+            'text'  => $text,
+        ]);
     }
 }

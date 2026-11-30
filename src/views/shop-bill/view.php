@@ -48,6 +48,12 @@ CSS
                 <div class="" style="color: red; font-weight: bold;">Счет не оплачен и отменен</div>
             <? elseif ($model->paid_at) : ?>
                 <div class="" style="color: green; font-weight: bold;">Счет оплачен</div>
+            <? elseif ($model->isPartiallyPaid) : ?>
+                <div class="" style="font-weight: bold;">
+                    Оплачено <?= \Yii::$app->formatter->asDecimal($model->paidTotal, 2); ?> <?= \yii\helpers\Html::encode($model->currency_code); ?>,
+                    осталось оплатить <?= \Yii::$app->formatter->asDecimal($model->remainingAmount, 2); ?> <?= \yii\helpers\Html::encode($model->currency_code); ?>.
+                    Для оплаты остатка свяжитесь с менеджером.
+                </div>
             <? else: ?>
                 <a href="<?= \yii\helpers\Url::to(['/shop/shop-bill/go', 'code' => $model->code]) ?>" class="btn btn-primary btn-lg">Оплатить</a>
             <? endif; ?>

@@ -231,6 +231,18 @@ try {
     $b10->update(false, ['paid_at', 'shop_payment_id']);
     $p8->refresh();
     check(link_amount($b10->id, $p8->id) === 700.0 && round((float)$p8->allocated_amount, 2) === 700.0, 'шлюз: связь с суммой записана службой');
+    // Повторные сохранения счёта шлюзом (тот же shop_payment_id, заново присвоенный) и прямой повтор.
+    $again = ShopBill::findOne($b10->id);
+    $again->shop_payment_id = $p8->id;
+    $again->description = 'p4b test resave';
+    $again->save(false);
+    $again = ShopBill::findOne($b10->id);
+    $again->paid_at = time();
+    $again->update(false, ['paid_at', 'shop_payment_id']);
+    $alloc->gateway(ShopBill::findOne($b10->id), ShopPayment::findOne($p8->id));
+    $p8->refresh();
+    check((int)ShopBill2payment::find()->andWhere(['shop_bill_id' => $b10->id, 'shop_payment_id' => $p8->id])->count() === 1
+        && round((float)$p8->allocated_amount, 2) === 700.0, 'повторные сохранения счёта шлюзом — ровно одна связь, сумма не удвоилась');
 
     echo "--- подсказка привязывает несколько счетов при нехватке денег\n";
     $b11 = $bill(1000, ['created_at' => $now - 86400 * 2]);
