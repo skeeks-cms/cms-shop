@@ -1010,6 +1010,7 @@ class CashierController extends BackendController
                 $order->shop_cashebox_id = $this->shift->shop_cashebox_id;
 
                 $order->is_created = 1;
+                $order->setChannelIfSupported(ShopOrder::CHANNEL_CASHIER);
                 $order->is_order = 0;
                 $order->isNotifyChangeStatus = false;
                 $order->isNotifyEmailCreated = false;

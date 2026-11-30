@@ -23,6 +23,8 @@ use skeeks\cms\shop\models\ShopBasket;
 use skeeks\cms\shop\models\ShopFuser;
 use skeeks\cms\shop\models\ShopOrder;
 use skeeks\cms\shop\models\ShopProduct;
+use skeeks\cms\queryfilters\QueryFiltersEvent;
+use skeeks\yii2\form\fields\SelectField;
 use yii\base\Event;
 use yii\base\Exception;
 use yii\data\ActiveDataProvider;
@@ -59,6 +61,46 @@ class AdminOrderController extends BackendModelStandartController
                 "filters" => [
                     "visibleFilters" => [
                         'id',
+                        'channel',
+                    ],
+                    'filtersModel'   => [
+                        'rules'            => [
+                            ['channel', 'safe'],
+                        ],
+                        'attributeDefines' => [
+                            'channel',
+                        ],
+                        'fields'           => [
+                            //«Канал заказа»: где оформлен заказ (не «Откуда узнали» сделки)
+                            'channel' => [
+                                'label'    => 'Канал заказа',
+                                'class'    => SelectField::class,
+                                'items'    => function () {
+                                    $items = ShopOrder::channels();
+                                    unset($items[ShopOrder::CHANNEL_EXTERNAL]);
+                                    foreach (ShopOrder::externalSystems() as $code => $name) {
+                                        $items['external:'.$code] = $name;
+                                    }
+                                    $items[ShopOrder::CHANNEL_EXTERNAL] = 'Другие внешние системы';
+                                    return $items;
+                                },
+                                'on apply' => function (QueryFiltersEvent $e) {
+                                    $value = (string)$e->field->value;
+                                    if ($value === '' || !(new ShopOrder())->hasAttribute('channel')) {
+                                        return;
+                                    }
+                                    $query = $e->dataProvider->query;
+                                    if (strpos($value, 'external:') === 0) {
+                                        $query->andWhere([
+                                            ShopOrder::tableName().'.channel'         => ShopOrder::CHANNEL_EXTERNAL,
+                                            ShopOrder::tableName().'.external_system' => substr($value, 9),
+                                        ]);
+                                    } else {
+                                        $query->andWhere([ShopOrder::tableName().'.channel' => $value]);
+                                    }
+                                },
+                            ],
+                        ],
                     ],
                 ],
                 'grid'    => [
@@ -301,6 +343,13 @@ HTML;
                                     $data[] = Html::tag('span', Html::encode($shopOrder->shopOrderStatus->name), [
                                         'style' => "background: {$shopOrder->shopOrderStatus->bg_color}; color: {$shopOrder->shopOrderStatus->color};",
                                         'class' => 'sx-status',
+                                    ]);
+                                }
+                                //Канал показывается у заказов не из корзины сайта: «Яндекс: Купить в 1 клик», «Касса»…
+                                if ($shopOrder->hasAttribute('channel') && $shopOrder->channel && $shopOrder->channel !== ShopOrder::CHANNEL_SITE) {
+                                    $data[] = Html::tag('small', Html::encode($shopOrder->channelAsText), [
+                                        'class' => 'sx-collection-cell__secondary',
+                                        'title' => 'Канал заказа',
                                     ]);
                                 }
 

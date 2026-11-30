@@ -38,6 +38,8 @@ use yii\validators\EmailValidator;
  * @property string                     $status_code
  * @property integer                    $status_at
  * @property string                     $delivery_amount
+ * @property string|null                $channel «Канал заказа»: CHANNEL_* (старые заказы — null)
+ * @property string|null                $external_system код внешней системы канала external (ycp)
  * @property string                     $is_allowed_payment
  * @property integer                    $is_order
  * @property string                     $amount
@@ -154,6 +156,13 @@ class ShopOrder extends ActiveRecord
 
     protected $_email = null;
 
+    /** «Канал заказа» — где оформлен заказ. Не путать с «Откуда узнали» (CmsLeadReferral сделки). */
+    const CHANNEL_SITE = 'site';
+    const CHANNEL_ONE_CLICK = 'one_click';
+    const CHANNEL_CASHIER = 'cashier';
+    const CHANNEL_ADMIN = 'admin';
+    const CHANNEL_EXTERNAL = 'external';
+
     const TYPE_SALE = "sale";
     const TYPE_RETURN = "return";
 
@@ -219,6 +228,55 @@ class ShopOrder extends ActiveRecord
                 $this->$attribute = trim((string)$user->$field);
             }
         }
+    }
+
+    /**
+     * «Канал заказа» — где оформлен заказ.
+     */
+    public static function channels()
+    {
+        return [
+            static::CHANNEL_SITE      => 'Корзина сайта',
+            static::CHANNEL_ONE_CLICK => 'Купить в 1 клик на сайте',
+            static::CHANNEL_CASHIER   => 'Касса',
+            static::CHANNEL_ADMIN     => 'Админка',
+            static::CHANNEL_EXTERNAL  => 'Внешняя система',
+        ];
+    }
+
+    /**
+     * Названия внешних систем канала external; пакеты дописывают свои через
+     * \Yii::$app->params['shopOrderExternalSystems'] = ['ycp' => 'Яндекс: Купить в 1 клик'].
+     */
+    public static function externalSystems()
+    {
+        return (array)(\Yii::$app->params['shopOrderExternalSystems'] ?? []);
+    }
+
+    /**
+     * Канал заказа текстом: «Яндекс: Купить в 1 клик», «Корзина сайта»; пусто — не задан.
+     */
+    public function getChannelAsText()
+    {
+        if (!$this->hasAttribute('channel') || !$this->channel) {
+            return '';
+        }
+        if ($this->channel === static::CHANNEL_EXTERNAL && $this->external_system) {
+            return (string)ArrayHelper::getValue(static::externalSystems(), $this->external_system, $this->external_system);
+        }
+        return (string)ArrayHelper::getValue(static::channels(), $this->channel, $this->channel);
+    }
+
+    /**
+     * Задать канал, если колонка уже есть (код может прийти раньше миграции).
+     */
+    public function setChannelIfSupported($channel, $externalSystem = null)
+    {
+        if ($this->hasAttribute('channel')) {
+            $this->channel = $channel;
+            $this->external_system = $externalSystem;
+        }
+        return $this;
     }
 
     public function orderTypes()
@@ -692,6 +750,14 @@ class ShopOrder extends ActiveRecord
             [['external_id'], 'default', 'value' => null],
             [['external_id'], 'string'],
 
+            //Колонки могут появиться позже кода (умение, package-migrations.md)
+            [['channel'], 'in', 'range' => array_keys(static::channels()), 'when' => function (self $model) {
+                return $model->hasAttribute('channel');
+            }],
+            [['external_system'], 'string', 'max' => 32, 'when' => function (self $model) {
+                return $model->hasAttribute('external_system');
+            }],
+
             [
                 ['cms_site_id', 'external_id'],
                 'unique',
@@ -834,6 +900,8 @@ class ShopOrder extends ActiveRecord
             'isNotifyChangeStatus' => \Yii::t('skeeks/shop/app', 'Отправить email уведомление клиенту?'),
             'statusComment'        => \Yii::t('skeeks/shop/app', 'Комментарий к смене статуса'),
             'external_id'          => "ID из внешней системы",
+            'channel'              => 'Канал заказа',
+            'external_system'      => 'Внешняя система',
 
             'contact_email'      => "Email",
             'contact_phone'      => "Телефон",

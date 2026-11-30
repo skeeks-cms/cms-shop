@@ -286,6 +286,7 @@ class CartController extends Controller
 
 
                 $order->is_created = 1;
+                $order->setChannelIfSupported(ShopOrder::CHANNEL_SITE);
                 if (!$order->save()) {
                     throw new UserException(print_r($order->errors, true));
                 }
@@ -381,6 +382,7 @@ class CartController extends Controller
                 $order->cms_user_id = $cmsUser->id;
                 $this->applyDefaultDeliveryAndPaySystem($order);
                 $order->is_created = 1;
+                $order->setChannelIfSupported(ShopOrder::CHANNEL_ONE_CLICK);
 
                 if (!$order->save()) {
                     throw new UserException($this->getModelErrorMessage($order));
