@@ -131,17 +131,12 @@ class ShopBillController extends Controller
             throw new NotFoundHttpException('');
         }
 
-        $shopOrder = ShopOrder::find()->where(['id' => $shopBill->shop_order_id])->one();
+        // Счёт заказа оплачивается через оплату заказа (раньше здесь всегда был 404:
+        // при переделке потерялось отрицание в проверке «заказ не найден»).
+        /** @var $shopOrder ShopOrder|null */
+        $shopOrder = $shopBill->shop_order_id ? ShopOrder::find()->where(['id' => $shopBill->shop_order_id])->one() : null;
 
         if ($shopOrder) {
-            if ($shopOrder = ShopOrder::find()->where(['id' => $shopBill->shop_order_id])->one()) {
-                throw new NotFoundHttpException('');
-            }
-
-            /**
-             * @var $shopOrder ShopOrder
-             */
-
             return $this->redirect($shopOrder->payUrl);
         } else {
             if ($shopBill->shopPaySystem && $shopBill->shopPaySystem->handler) {
