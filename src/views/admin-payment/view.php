@@ -70,6 +70,23 @@ $receiverBank = $model->receiverContractorBank;
 $paymentDirection = $model->is_debit ? 'Поступление' : 'Оплата';
 $amountClass = $model->is_debit ? 'is-income' : 'is-expense';
 $amountPrefix = $model->is_debit ? '+' : '-';
+
+// Suggestion "Привязать к счёту … и услуге …" (shown only to who may edit the payment).
+$suggestion = new \skeeks\cms\shop\payment\PaymentBillSuggestion(['payment' => $model]);
+$linkAction = $controller->createAction('link-suggestion');
+$suggestedBills = ($linkAction && $linkAction->isAllow) ? $suggestion->getBills() : [];
+$suggestedDeals = $suggestedBills ? $suggestion->getDeals() : [];
+$suggestionFlash = Yii::$app->session->getFlash(\skeeks\cms\shop\payment\PaymentBillSuggestion::FLASH);
+$dealSubtitle = static function ($deal) {
+    if (!$deal->is_active) {
+        return 'Услуга не активна — откройте её, чтобы продлить';
+    }
+    if ($deal->end_at && $deal->getIsEnded()) {
+        return 'Срок истёк '.Yii::$app->formatter->asDate($deal->end_at).' — откройте услугу, чтобы продлить';
+    }
+
+    return '';
+};
 $externalData = is_array($model->external_data) ? $model->external_data : [];
 $externalName = strtolower(trim((string)$model->external_name));
 $isBankImported = in_array($externalName, ['tinkoff', 'tbank', 't-bank'], true)
@@ -267,6 +284,47 @@ $this->registerCss(<<<CSS
     color: var(--sx-color-text);
     font-weight: 500;
 }
+.sx-payment-suggestion {
+    padding: 16px;
+    margin-bottom: 12px;
+    border-color: var(--sx-color-accent-border);
+}
+.sx-payment-suggestion-title {
+    font-weight: 600;
+    margin-bottom: 8px;
+}
+.sx-payment-suggestion-list {
+    margin: 0 0 12px;
+    padding-left: 18px;
+    color: var(--sx-color-text);
+}
+.sx-payment-suggestion-list li + li {
+    margin-top: 4px;
+}
+.sx-payment-suggestion-note {
+    color: var(--sx-color-text-subtle);
+    font-size: 13px;
+}
+.sx-payment-suggestion-note.is-warning {
+    color: var(--sx-color-danger);
+}
+.sx-payment-suggestion-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+}
+.sx-payment-flash {
+    padding: 10px 14px;
+    margin-bottom: 12px;
+    font-weight: 500;
+}
+.sx-payment-flash.is-success {
+    color: var(--sx-color-success);
+}
+.sx-payment-flash.is-danger {
+    color: var(--sx-color-danger);
+}
 @media (max-width: 1100px) {
     .sx-payment-overview {
         grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -369,9 +427,67 @@ CSS
         </section>
     <?php endif; ?>
 
-    <?php if ($model->company || $model->bills || $model->deals || $model->shopOrder || $model->shopCheck || $model->shopStore) : ?>
+    <?php if ($model->company || $model->bills || $model->deals || $model->shopOrder || $model->shopCheck || $model->shopStore || $suggestedBills || $suggestionFlash) : ?>
         <section class="sx-payment-section">
             <h3 class="sx-payment-section-title">Связи</h3>
+            <?php if (is_array($suggestionFlash) && count($suggestionFlash) === 2) : ?>
+                <div class="sx-surface sx-payment-flash is-<?= $suggestionFlash[0] === 'success' ? 'success' : 'danger'; ?>">
+                    <?= Html::encode($suggestionFlash[1]); ?>
+                </div>
+            <?php endif; ?>
+            <?php if ($suggestedBills) : ?>
+                <?php
+                $billsTotal = 0;
+                foreach ($suggestedBills as $suggestedBill) {
+                    $billsTotal += (float)$suggestedBill->amount;
+                }
+                ?>
+                <div class="sx-surface sx-payment-suggestion">
+                    <div class="sx-payment-suggestion-title">
+                        <?= $suggestion->getReason() === \skeeks\cms\shop\payment\PaymentBillSuggestion::REASON_NUMBER
+                            ? 'В назначении платежа указан '.(count($suggestedBills) > 1 ? 'счета' : 'счёт').' этого клиента. Привязать?'
+                            : 'Неоплаченный счёт клиента на ту же сумму. Привязать?'; ?>
+                    </div>
+                    <ul class="sx-payment-suggestion-list">
+                        <?php foreach ($suggestedBills as $suggestedBill) : ?>
+                            <li>
+                                <?= Html::encode($suggestedBill->asText().' на '.$suggestedBill->money.($suggestedBill->description ? ' — '.$suggestedBill->description : '')); ?>
+                            </li>
+                        <?php endforeach; ?>
+                        <?php foreach ($suggestedDeals as $suggestedDeal) : ?>
+                            <li>
+                                <?= Html::encode($suggestedDeal->asText); ?>
+                                <?php if ($note = $dealSubtitle($suggestedDeal)) : ?>
+                                    <div class="sx-payment-suggestion-note is-warning"><?= Html::encode($note); ?></div>
+                                <?php endif; ?>
+                            </li>
+                        <?php endforeach; ?>
+                    </ul>
+                    <div class="sx-payment-suggestion-actions">
+                        <?php if ($suggestion->getCanLinkAll()) : ?>
+                            <?= Html::beginForm($linkAction->url, 'post', ['data-pjax' => '0']); ?>
+                                <?php foreach ($suggestedBills as $suggestedBill) : ?>
+                                    <?= Html::hiddenInput('bill_ids[]', $suggestedBill->id); ?>
+                                <?php endforeach; ?>
+                                <button type="submit" class="btn btn-primary">Привязать</button>
+                            <?= Html::endForm(); ?>
+                        <?php else : ?>
+                            <?php foreach ($suggestedBills as $suggestedBill) : ?>
+                                <?= Html::beginForm($linkAction->url, 'post', ['data-pjax' => '0']); ?>
+                                    <?= Html::hiddenInput('bill_ids[]', $suggestedBill->id); ?>
+                                    <button type="submit" class="btn btn-primary">Привязать к счёту №<?= (int)$suggestedBill->id; ?></button>
+                                <?= Html::endForm(); ?>
+                            <?php endforeach; ?>
+                        <?php endif; ?>
+                        <span class="sx-payment-suggestion-note <?= $suggestion->getIsAmountMatched() ? '' : 'is-warning'; ?>">
+                            <?= $suggestion->getIsAmountMatched()
+                                ? 'Сумма платежа совпадает с суммой '.(count($suggestedBills) > 1 ? 'счетов' : 'счёта').'.'
+                                : 'Сумма платежа '.Yii::$app->formatter->asDecimal($model->amount, 2).' не совпадает с суммой '.(count($suggestedBills) > 1 ? 'счетов' : 'счёта').' '.Yii::$app->formatter->asDecimal($billsTotal, 2).'.'
+                                    .($suggestion->getCanLinkAll() ? '' : ' На все счета денег не хватает — привяжите один.'); ?>
+                        </span>
+                    </div>
+                </div>
+            <?php endif; ?>
             <div class="sx-payment-entities">
                 <?php if ($model->company) : ?>
                     <?= $entityCard('/cms/admin-cms-company', $model->company, 'Компания', '', 'fa fa-building'); ?>
@@ -380,7 +496,7 @@ CSS
                     <?= $entityCard('/cms/admin-cms-bill', $bill, 'Счет', '', 'fa fa-file'); ?>
                 <?php endforeach; ?>
                 <?php foreach ($model->deals as $deal) : ?>
-                    <?= $entityCard('/cms/admin-cms-deal', $deal, 'Услуга', '', 'fa fa-file'); ?>
+                    <?= $entityCard('/cms/admin-cms-deal', $deal, 'Услуга', $dealSubtitle($deal), 'fa fa-file'); ?>
                 <?php endforeach; ?>
                 <?php if ($model->shopOrder) : ?>
                     <?= $entityCard('/shop/admin-order', $model->shopOrder, 'Заказ', '', 'fa fa-shopping-cart'); ?>

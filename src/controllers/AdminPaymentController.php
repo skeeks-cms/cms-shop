@@ -34,6 +34,7 @@ use skeeks\cms\shop\models\ShopOrderChange;
 use skeeks\cms\shop\models\ShopPayment;
 use skeeks\cms\shop\models\ShopPaySystem;
 use skeeks\cms\shop\models\ShopStore;
+use skeeks\cms\shop\payment\PaymentBillSuggestion;
 use skeeks\cms\shop\widgets\PaymentFiltersWidget;
 use skeeks\cms\widgets\AjaxSelectModel;
 use skeeks\cms\widgets\formInputs\daterange\DaterangeInputWidget;
@@ -52,6 +53,7 @@ use yii\db\ActiveQuery;
 use yii\db\Expression;
 use yii\helpers\ArrayHelper;
 use yii\helpers\Html;
+use yii\web\BadRequestHttpException;
 
 /**
  * @author Semenov Alexander <semenov@skeeks.com>
@@ -86,6 +88,19 @@ class AdminPaymentController extends BackendModelStandartController
                 'priority' => 80,
                 'name'     => 'Просмотр',
                 'icon'     => 'fas fa-info-circle',
+            ],
+
+            // "Привязать" from the suggestion in the payment card (POST only).
+            "link-suggestion" => [
+                'class'          => BackendModelAction::class,
+                'name'           => 'Привязать по подсказке',
+                'isVisible'      => false,
+                'callback'       => [$this, 'linkSuggestion'],
+                'accessCallback' => function () {
+                    $updateAction = $this->createAction('update');
+
+                    return $updateAction && $updateAction->isAllow;
+                },
             ],
 
             "index" => [
@@ -706,6 +721,79 @@ HTML
         return $result;
     }
 
+    /**
+     * Links the payment to the bills (and their services) suggested in its card.
+     * Only bills the suggestion offers at this moment are accepted.
+     */
+    public function linkSuggestion(BackendModelAction $action)
+    {
+        if (!\Yii::$app->request->isPost) {
+            throw new BadRequestHttpException('Нужен POST-запрос');
+        }
+
+        $suggestion = new PaymentBillSuggestion(['payment' => $action->model]);
+        try {
+            $bills = $suggestion->apply((array)\Yii::$app->request->post('bill_ids', []));
+            $texts = [];
+            foreach ($bills as $bill) {
+                $texts[] = '№'.$bill->id;
+            }
+            \Yii::$app->session->setFlash(PaymentBillSuggestion::FLASH, ['success', 'Платёж привязан к '.(count($bills) > 1 ? 'счетам ' : 'счёту ').implode(', ', $texts).'.']);
+        } catch (\yii\base\Exception $e) {
+            \Yii::$app->session->setFlash(PaymentBillSuggestion::FLASH, ['danger', $e->getMessage()]);
+        }
+
+        $request = \Yii::$app->request;
+        $referrer = (string)$request->referrer;
+        if ($referrer && strpos($referrer, $request->hostInfo.'/') === 0) {
+            return $this->redirect($referrer);
+        }
+
+        return $this->redirect(['view', $this->requestPkParamName => $action->model->id]);
+    }
+
+    /**
+     * Items of the "Услуги" select: active services first, inactive ones in a separate
+     * group below (a payment may pay for a service that is not active yet or anymore).
+     *
+     * @param CmsDeal[] $deals
+     * @return array
+     */
+    public static function dealSelectItems(array $deals)
+    {
+        $active = [];
+        $inactive = [];
+        foreach ($deals as $deal) {
+            if (isset($active[$deal->id]) || isset($inactive[$deal->id])) {
+                continue;
+            }
+            $label = (string)$deal->asText;
+            if ($deal->is_active) {
+                if ($deal->end_at && $deal->getIsEnded()) {
+                    $label .= ' — срок истёк '.\Yii::$app->formatter->asDate($deal->end_at);
+                }
+                $active[$deal->id] = $label;
+            } else {
+                $inactive[$deal->id] = $label.' — не активна';
+            }
+        }
+
+        krsort($active);
+        krsort($inactive);
+
+        if (!$inactive) {
+            return $active;
+        }
+        if (!$active) {
+            return ['Неактивные услуги' => $inactive];
+        }
+
+        return [
+            'Активные услуги'   => $active,
+            'Неактивные услуги' => $inactive,
+        ];
+    }
+
     public function updateFields($action)
     {
         /**
@@ -921,59 +1009,37 @@ JS
         ];
 
 
+        // Options: records of the payment's payer (the same rule the model validates new
+        // links with) visible to the employee, plus whatever is already linked — even
+        // without a payer, so saving the form never drops existing links.
         $dealData = [];
-
-        if ($model->cms_company_id || $model->cms_user_id) {
-            $query = CmsDeal::find()
-                ->forManager()
-            ;
-
-            if ($model->cms_company_id) {
-                $query->andWhere(['cms_company_id' => $model->cms_company_id]);
-            }
-
-            if ($model->cms_user_id) {
-                $query->andWhere(['cms_user_id' => $model->cms_user_id]);
-            }
-
-            $dealData = ArrayHelper::map($query->all(), 'id', 'asText');
-        }
-
         $billData = [];
 
-        if ($model->cms_company_id || $model->cms_user_id) {
-            $query = ShopBill::find()
-                ->forManager()
-            ;
+        $dealTable = CmsDeal::tableName();
+        $billTable = ShopBill::tableName();
+        $dealPayer = PaymentBillSuggestion::payerCondition($model, $dealTable);
+        $billPayer = PaymentBillSuggestion::payerCondition($model, $billTable);
 
-            if ($model->cms_company_id) {
-                $query->andWhere(['cms_company_id' => $model->cms_company_id]);
-            }
-
-            if ($model->cms_user_id) {
-                $query->andWhere(['cms_user_id' => $model->cms_user_id]);
-            }
-
-
-            if ($model->isNewRecord) {
-                $query->andWhere(['paid_at' => null]);
-            } else {
-                //$billIds = ArrayHelper::getValue($model->bills, "id", "id");
-                /*$query->andWhere([
-                    'or',
-                    ['paid_at' => null],
-                    ['id' => $billIds]
-                ]);*/
-            }
-
-            $billData = ArrayHelper::map($query->all(), 'id', 'asFullText');
-            
-            if ($model->bills && !$model->isNewRecord) {
-                $billData = ArrayHelper::merge(ArrayHelper::map($model->bills, "id", "asFullText"), (array) $billData);
-            }
+        $deals = $dealPayer ? CmsDeal::find()->forManager()->andWhere($dealPayer)->all() : [];
+        if (!$model->isNewRecord && $model->deals) {
+            $deals = array_merge($model->deals, $deals);
         }
+        $dealData = static::dealSelectItems($deals);
 
-
+        if ($billPayer) {
+            // Only bills that still wait for money.
+            $billData = ArrayHelper::map(
+                ShopBill::find()->forManager()->andWhere($billPayer)
+                    ->andWhere([$billTable.'.paid_at' => null, $billTable.'.closed_at' => null])
+                    ->orderBy([$billTable.'.id' => SORT_DESC])
+                    ->all(),
+                'id', 'asFullText'
+            );
+        }
+        if (!$model->isNewRecord && $model->bills) {
+            // "+" keeps the bill ids as option values (ArrayHelper::merge renumbers integer keys).
+            $billData = ArrayHelper::map($model->bills, "id", "asFullText") + (array) $billData;
+        }
 
         $result['relations'] = [
             'class'  => FieldSet::class,
@@ -1121,23 +1187,45 @@ JS
             ],
         ];
 
-        //Если платеж поступил из внешней системы
-        if (!$model->isNewRecord && $model->external_id) {
-            $result['legal']['fields']['sender_contractor_id']['elementOptions']['disabled'] = 'disabled';
-            $result['legal']['fields']['sender_contractor_bank_id']['elementOptions']['disabled'] = 'disabled';
-            $result['legal']['fields']['receiver_contractor_id']['elementOptions']['disabled'] = 'disabled';
-            $result['legal']['fields']['receiver_contractor_bank_id']['elementOptions']['disabled'] = 'disabled';
+        // A payment loaded from an external system (a bank statement, a gateway):
+        // the data that came from there is shown read-only; the model refuses to
+        // load these attributes too (ShopPayment::externalLockedAttributes()).
+        if ($locked = $model->externalLockedAttributes()) {
+            $readonlyDisplay = static function ($label, $value) {
+                return '<div class="form-group">'
+                    .Html::tag('label', Html::encode($label), ['class' => 'control-label'])
+                    .Html::textInput(null, (string)$value, ['class' => 'form-control', 'disabled' => true])
+                    .'</div>';
+            };
 
-            $result['main']['fields']['amount']['elementOptions']['disabled'] = 'disabled';
-            $result['main']['fields']['comment']['elementOptions']['disabled'] = 'disabled';
-            $result['main']['fields']['is_debit']['elementOptions']['disabled'] = 'disabled';
-            $result['main']['fields']['shop_pay_system_id']['widgetConfig']['options']['disabled'] = 'disabled';
+            foreach ([
+                'legal'            => ['sender_contractor_id', 'sender_contractor_bank_id', 'receiver_contractor_id', 'receiver_contractor_bank_id'],
+                'main'             => ['amount', 'comment', 'is_debit'],
+                'payment_document' => ['document_number', 'external_status'],
+            ] as $fieldSet => $attributes) {
+                foreach ($attributes as $attribute) {
+                    if (in_array($attribute, $locked, true) && isset($result[$fieldSet]['fields'][$attribute])) {
+                        $result[$fieldSet]['fields'][$attribute]['elementOptions']['disabled'] = 'disabled';
+                    }
+                }
+            }
 
-            if (isset($result['payment_document'])) {
-                $result['payment_document']['fields']['document_number']['elementOptions']['disabled'] = 'disabled';
-                $result['payment_document']['fields']['document_date']['widgetConfig']['options']['disabled'] = 'disabled';
-                $result['payment_document']['fields']['operation_at']['widgetConfig']['options']['disabled'] = 'disabled';
-                $result['payment_document']['fields']['external_status']['elementOptions']['disabled'] = 'disabled';
+            if (in_array('shop_pay_system_id', $locked, true)) {
+                $result['main']['fields']['shop_pay_system_id']['widgetConfig']['options']['disabled'] = 'disabled';
+            }
+
+            // DateControl keeps its visible input editable even when disabled: show the value as text.
+            if (isset($result['payment_document']['fields']['document_date']) && in_array('document_date', $locked, true)) {
+                $result['payment_document']['fields']['document_date'] = [
+                    'class'   => HtmlBlock::class,
+                    'content' => $readonlyDisplay($model->getAttributeLabel('document_date'), \Yii::$app->formatter->asDate($model->document_date)),
+                ];
+            }
+            if (isset($result['payment_document']['fields']['operation_at']) && in_array('operation_at', $locked, true)) {
+                $result['payment_document']['fields']['operation_at'] = [
+                    'class'   => HtmlBlock::class,
+                    'content' => $readonlyDisplay($model->getAttributeLabel('operation_at'), \Yii::$app->formatter->asDatetime($model->operation_at)),
+                ];
             }
         }
 

@@ -287,6 +287,130 @@ class ShopPayment extends \skeeks\cms\base\ActiveRecord
      * audit F1): the client must be available to him; on «Свои сделки» — within his own open deal.
      * A payment is tied to a deal through its bill.
      */
+    /**
+     * Платёж загружен из внешней системы (банковская выписка, платёжный шлюз).
+     *
+     * @return bool
+     */
+    public function getIsExternal()
+    {
+        return !$this->isNewRecord && trim((string)$this->external_id) !== '';
+    }
+
+    /**
+     * Поля, которые у платежа из внешней системы приходят оттуда и не правятся
+     * людьми (форма, API): сумма, направление, назначение, платёжный документ,
+     * стороны и реквизиты. Стороны и документ блокируются, только когда уже
+     * заполнены — если банк их не прислал, сотрудник может указать сам.
+     * Код загрузки выписки пишет эти поля прямым присваиванием и не ограничен.
+     * Компания, клиент, счета и услуги остаются доступны для разбора.
+     *
+     * @return string[]
+     */
+    public function externalLockedAttributes()
+    {
+        if (!$this->getIsExternal()) {
+            return [];
+        }
+
+        $locked = [
+            'amount',
+            'currency_code',
+            'is_debit',
+            'comment',
+            'shop_pay_system_id',
+            'external_name',
+            'external_id',
+            'external_data',
+        ];
+
+        $ifFilled = [
+            'document_number',
+            'document_date',
+            'operation_at',
+            'external_status',
+            'sender_contractor_id',
+            'sender_contractor_bank_id',
+            'receiver_contractor_id',
+            'receiver_contractor_bank_id',
+        ];
+        foreach ($ifFilled as $attribute) {
+            if ($this->hasAttribute($attribute) && (string)$this->getOldAttribute($attribute) !== '') {
+                $locked[] = $attribute;
+            }
+        }
+
+        return $locked;
+    }
+
+    /**
+     * {@inheritdoc}
+     */
+    public function safeAttributes()
+    {
+        $safe = parent::safeAttributes();
+        $locked = $this->externalLockedAttributes();
+
+        return $locked ? array_values(array_diff($safe, $locked)) : $safe;
+    }
+
+    /**
+     * Связь bills/deals присвоена явно (форма, API, подсказка) — RelationalBehavior
+     * запомнил её прежнее состояние. Не загружает саму связь.
+     *
+     * @param string $attribute
+     * @return bool
+     */
+    public function isLinkAssigned($attribute)
+    {
+        $behavior = $this->getBehavior(RelationalBehavior::class);
+
+        return $behavior && array_key_exists($attribute, (array)$behavior->getOldRelations());
+    }
+
+    /**
+     * Newly linked bills / services (form, API, suggestion) must belong to the
+     * payment's payer (PaymentBillSuggestion::payerCondition()) and, for a signed-in
+     * employee, be visible to him (forManager()). Links that already existed are
+     * not re-checked; console code without a user is limited by the payer only.
+     *
+     * @param string $attribute bills|deals
+     */
+    public function validateLinkedRecords($attribute)
+    {
+        if (!$this->isLinkAssigned($attribute)) {
+            return;
+        }
+        $oldRelations = $this->getBehavior(RelationalBehavior::class)->getOldRelations();
+
+        $oldIds = array_map('intval', ArrayHelper::getColumn((array)$oldRelations[$attribute], 'id', false));
+        $newIds = array_map('intval', ArrayHelper::getColumn((array)$this->{$attribute}, 'id', false));
+        $added = array_values(array_diff($newIds, $oldIds));
+        if (!$added) {
+            return;
+        }
+
+        $modelClass = $attribute === 'bills' ? ShopBill::class : CmsDeal::class;
+        $what = $attribute === 'bills' ? 'Счёт' : 'Услуга';
+        $table = $modelClass::tableName();
+
+        $payer = \skeeks\cms\shop\payment\PaymentBillSuggestion::payerCondition($this, $table);
+        if (!$payer) {
+            $this->addError($attribute, 'Сначала укажите компанию или клиента платежа.');
+            return;
+        }
+
+        $query = $modelClass::find()->andWhere([$table.'.id' => $added])->andWhere($payer);
+        if (\Yii::$app instanceof \yii\web\Application && \Yii::$app->has('user') && !\Yii::$app->user->isGuest) {
+            $query->forManager();
+        }
+        $found = array_map('intval', $query->select($table.'.id')->column());
+
+        foreach (array_diff($added, $found) as $id) {
+            $this->addError($attribute, $what.' №'.$id.' не относится к плательщику этого платежа или недоступен вам.');
+        }
+    }
+
     public function validateClient($attribute)
     {
         $access = '\skeeks\cms\crm\CrmAccess';
@@ -338,6 +462,12 @@ class ShopPayment extends \skeeks\cms\base\ActiveRecord
 
             [['deals'], 'safe'],
             [['bills'], 'safe'],
+            // Только при явном присваивании связи: чтение $this->bills/deals здесь
+            // (в т.ч. проверкой skipOnEmpty) загрузило бы связь, и RelationalBehavior
+            // пересоздал бы её строки при обычном сохранении.
+            [['bills', 'deals'], 'validateLinkedRecords', 'skipOnEmpty' => false, 'when' => function (self $model, $attribute) {
+                return $model->isLinkAssigned($attribute);
+            }],
 
             [['shop_store_id'], 'default', 'value' => null],
             [['shop_cashebox_shift_id'], 'default', 'value' => null],
