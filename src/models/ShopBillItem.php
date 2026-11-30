@@ -32,6 +32,9 @@ use yii\helpers\ArrayHelper;
  * @property string        $currency_code
  * @property string|null   $vat_name
  * @property string|null   $sort
+ * @property int|null      $cms_deal_id Услуга строки (для деления оплаты счёта между услугами)
+ *
+ * @property \skeeks\cms\models\CmsDeal|null $deal
  *
  * @property ShopBill      $shopBill
  * @property ShopProduct   $shopProduct
@@ -71,7 +74,8 @@ class ShopBillItem extends \skeeks\cms\base\ActiveRecord
     public function rules()
     {
         return [
-            [['created_by', 'updated_by', 'created_at', 'updated_at', 'shop_bill_id', 'shop_product_id', 'sort'], 'integer'],
+            [['created_by', 'updated_by', 'created_at', 'updated_at', 'shop_bill_id', 'shop_product_id', 'sort', 'cms_deal_id'], 'integer'],
+            [['cms_deal_id'], 'default', 'value' => null],
             [['shop_bill_id', 'name'], 'required'],
             [['quantity', 'price', 'amount', 'discount_amount'], 'number'],
             [['name'], 'string', 'max' => 255],
@@ -109,6 +113,7 @@ class ShopBillItem extends \skeeks\cms\base\ActiveRecord
             'currency_code'   => \Yii::t('skeeks/shop/app', 'Валюта'),
             'vat_name'        => \Yii::t('skeeks/shop/app', 'НДС'),
             'sort'            => \Yii::t('skeeks/shop/app', 'Сортировка'),
+            'cms_deal_id'     => 'Услуга',
         ];
     }
 
@@ -124,6 +129,11 @@ class ShopBillItem extends \skeeks\cms\base\ActiveRecord
     public function getShopBill()
     {
         return $this->hasOne(ShopBill::class, ['id' => 'shop_bill_id']);
+    }
+
+    public function getDeal()
+    {
+        return $this->hasOne(\skeeks\cms\models\CmsDeal::class, ['id' => 'cms_deal_id']);
     }
 
     public function getShopProduct()

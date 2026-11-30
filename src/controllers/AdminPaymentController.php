@@ -34,6 +34,7 @@ use skeeks\cms\shop\models\ShopOrderChange;
 use skeeks\cms\shop\models\ShopPayment;
 use skeeks\cms\shop\models\ShopPaySystem;
 use skeeks\cms\shop\models\ShopStore;
+use skeeks\cms\shop\payment\PaymentAllocator;
 use skeeks\cms\shop\payment\PaymentBillSuggestion;
 use skeeks\cms\shop\widgets\PaymentFiltersWidget;
 use skeeks\cms\widgets\AjaxSelectModel;
@@ -96,6 +97,19 @@ class AdminPaymentController extends BackendModelStandartController
                 'name'           => 'Привязать по подсказке',
                 'isVisible'      => false,
                 'callback'       => [$this, 'linkSuggestion'],
+                'accessCallback' => function () {
+                    $updateAction = $this->createAction('update');
+
+                    return $updateAction && $updateAction->isAllow;
+                },
+            ],
+
+            // «Разнести» в карточке платежа: суммы по счетам (POST only).
+            "allocate" => [
+                'class'          => BackendModelAction::class,
+                'name'           => 'Разнести платёж',
+                'isVisible'      => false,
+                'callback'       => [$this, 'allocate'],
                 'accessCallback' => function () {
                     $updateAction = $this->createAction('update');
 
@@ -750,6 +764,45 @@ HTML
         }
 
         return $this->redirect(['view', $this->requestPkParamName => $action->model->id]);
+    }
+
+    /**
+     * «Разнести» в карточке платежа: суммы бухгалтера (amounts[shop_bill_id]) или
+     * автоматическая разноска (mode=auto). Ключ формы защищает от повторной отправки.
+     *
+     * @param BackendModelAction $action
+     * @return \yii\web\Response
+     */
+    public function allocate(BackendModelAction $action)
+    {
+        $request = \Yii::$app->request;
+        if (!$request->isPost) {
+            throw new BadRequestHttpException('Нужен POST-запрос');
+        }
+
+        /** @var ShopPayment $payment */
+        $payment = $action->model;
+        $key = preg_replace('/[^a-zA-Z0-9_.-]/', '', (string)$request->post('op_key'));
+        $allocator = new PaymentAllocator();
+        try {
+            if ($request->post('mode') === 'auto') {
+                $result = $allocator->auto($payment, 'payment-auto:'.$payment->id.':'.$key);
+            } else {
+                $result = $allocator->manual($payment, (array)$request->post('amounts', []), 'payment-manual:'.$payment->id.':'.$key);
+            }
+            $payment->refresh();
+            $message = 'Платёж разнесён.';
+            if (!empty($result['repeated'])) {
+                $message = 'Эта разноска уже сохранена.';
+            } elseif ($payment->is_debit && $payment->freeAmount > 0) {
+                $message .= ' Не разнесено (аванс клиента): '.\Yii::$app->formatter->asDecimal($payment->freeAmount, 2).' '.$payment->currency_code.'.';
+            }
+            \Yii::$app->session->setFlash(PaymentBillSuggestion::FLASH, ['success', $message]);
+        } catch (\yii\base\Exception $e) {
+            \Yii::$app->session->setFlash(PaymentBillSuggestion::FLASH, ['danger', $e->getMessage()]);
+        }
+
+        return $this->redirect(['view', $this->requestPkParamName => $payment->id]);
     }
 
     /**

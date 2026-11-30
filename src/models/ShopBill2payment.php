@@ -19,6 +19,10 @@ use yii\helpers\ArrayHelper;
  * @property int         $created_at
  * @property int         $shop_bill_id Сделка
  * @property int         $shop_payment_id Платеж
+ * @property string|null $amount Сумма из платежа на счёт (null — старая связь: весь платёж, как раньше)
+ * @property string|null $source Кто разнёс: auto, manual, gateway, advance, api
+ * @property int|null    $updated_by
+ * @property int|null    $updated_at
  *
  * @property ShopBill    $bill
  * @property ShopPayment $payment
@@ -54,6 +58,8 @@ class ShopBill2payment extends \skeeks\cms\base\ActiveRecord
         return ArrayHelper::merge(parent::attributeLabels(), [
             'shop_payment_id' => Yii::t('app', 'Платеж'),
             'shop_bill_id'    => Yii::t('app', 'Счет'),
+            'amount'          => 'Сумма',
+            'source'          => 'Разнесено',
         ]);
     }
 

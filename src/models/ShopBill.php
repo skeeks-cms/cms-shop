@@ -21,6 +21,7 @@ use skeeks\cms\models\CmsUser;
 use skeeks\cms\money\models\MoneyCurrency;
 use skeeks\cms\money\Money;
 use skeeks\cms\shop\models\queries\ShopBillQuery;
+use skeeks\cms\shop\payment\PaymentAllocator;
 use Yii;
 use yii\db\AfterSaveEvent;
 use yii\helpers\ArrayHelper;
@@ -42,7 +43,8 @@ use yii\helpers\Url;
  * @property int|null          $receiver_contractor_bank_id Банк получатель
  * @property int               $shop_order_id Заказ
  * @property int               $shop_pay_system_id Платежная система
- * @property int               $paid_at Дата оплаты
+ * @property int               $paid_at Дата оплаты (счёт оплачен полностью)
+ * @property string|null       $paid_amount Оплачено по счёту (null — счёт без сумм разноски, как раньше)
  * @property int|null          $due_at Оплатить до
  * @property int               $shop_payment_id Платеж
  * @property int               $closed_at Дата отмены
@@ -108,6 +110,9 @@ use yii\helpers\Url;
  * @property float             $documentedAmount
  * @property float             $documentBalanceAmount
  * @property bool              $isClosedByDocuments
+ * @property float             $paidTotal Оплачено по счёту
+ * @property float             $remainingAmount Остаток к оплате
+ * @property bool              $isPartiallyPaid Оплачен частично
  * @property string            $asFullText
  */
 class ShopBill extends \skeeks\cms\base\ActiveRecord
@@ -161,6 +166,8 @@ class ShopBill extends \skeeks\cms\base\ActiveRecord
         $this->on(self::EVENT_BEFORE_VALIDATE, [$this, "normalizeBillItems"]);
         $this->on(self::EVENT_AFTER_INSERT, [$this, "saveBillItems"]);
         $this->on(self::EVENT_AFTER_UPDATE, [$this, "saveBillItems"]);
+        $this->on(self::EVENT_AFTER_INSERT, [$this, "_allocateGatewayPayment"]);
+        $this->on(self::EVENT_AFTER_UPDATE, [$this, "_allocateGatewayPayment"]);
         parent::init();
 
         /*$this->on(self::EVENT_AFTER_INSERT, [$this, '_notifyCreate']);
@@ -171,6 +178,67 @@ class ShopBill extends \skeeks\cms\base\ActiveRecord
     {
         $this->amount = (float)$this->amount;
         $this->discount_amount = (float)$this->discount_amount;
+    }
+
+    /**
+     * Онлайн-оплата: платёжная система ставит счёту shop_payment_id — служба
+     * разноски записывает связь счёта с этим платежом и суммой. Пакеты платёжных
+     * систем при этом не меняются.
+     *
+     * @param AfterSaveEvent $event
+     */
+    public function _allocateGatewayPayment(AfterSaveEvent $event)
+    {
+        if (!$this->shop_payment_id || !array_key_exists('shop_payment_id', $event->changedAttributes)) {
+            return;
+        }
+
+        if ($payment = ShopPayment::findOne($this->shop_payment_id)) {
+            // Оплата уже прошла: ошибка записи суммы (другая валюта и т.п.) не должна её сорвать.
+            try {
+                (new PaymentAllocator())->gateway($this, $payment);
+            } catch (\Throwable $e) {
+                \Yii::error('Разноска онлайн-оплаты счёта №'.$this->id.' платежом №'.$payment->id.': '.$e->getMessage(), self::class);
+            }
+        }
+    }
+
+    /**
+     * Оплачено по счёту: суммы разноски, старые связи — всем платежом, как раньше.
+     *
+     * @return float
+     */
+    public function getPaidTotal()
+    {
+        if ($this->paid_amount !== null) {
+            return round((float)$this->paid_amount, 2);
+        }
+
+        return PaymentAllocator::billPaidAmount($this);
+    }
+
+    /**
+     * Остаток к оплате (0 — оплачен полностью или отменён).
+     *
+     * @return float
+     */
+    public function getRemainingAmount()
+    {
+        if ($this->paid_at || $this->closed_at) {
+            return 0.0;
+        }
+
+        return max(0.0, round((float)$this->amount, 2) - $this->paidTotal);
+    }
+
+    /**
+     * Оплачен частично: есть оплата, но не на всю сумму.
+     *
+     * @return bool
+     */
+    public function getIsPartiallyPaid()
+    {
+        return !$this->paid_at && !$this->closed_at && $this->paidTotal > 0;
     }
 
     public function normalizeDueAt($event = null)
@@ -432,6 +500,7 @@ class ShopBill extends \skeeks\cms\base\ActiveRecord
                 'discount_name'   => trim((string)ArrayHelper::getValue($row, 'discount_name')) ?: null,
                 'currency_code'   => (string)$this->currency_code ?: \Yii::$app->money->currencyCode,
                 'vat_name'        => trim((string)ArrayHelper::getValue($row, 'vat_name')) ?: 'Без НДС',
+                'cms_deal_id'     => (int)ArrayHelper::getValue($row, 'cms_deal_id') ?: null,
             ];
         }
 
@@ -519,6 +588,14 @@ class ShopBill extends \skeeks\cms\base\ActiveRecord
             return;
         }
 
+        // Услуга строки сохраняется, если форма её не передаёт.
+        $oldDeals = ShopBillItem::find()
+            ->select(['cms_deal_id', 'id'])
+            ->andWhere(['shop_bill_id' => $this->id])
+            ->andWhere(['not', ['cms_deal_id' => null]])
+            ->indexBy('id')
+            ->column();
+
         ShopBillItem::deleteAll(['shop_bill_id' => $this->id]);
 
         foreach ($this->billItemsData as $index => $row) {
@@ -535,6 +612,7 @@ class ShopBill extends \skeeks\cms\base\ActiveRecord
             $item->discount_name = ArrayHelper::getValue($row, 'discount_name');
             $item->currency_code = ArrayHelper::getValue($row, 'currency_code', $this->currency_code);
             $item->vat_name = ArrayHelper::getValue($row, 'vat_name');
+            $item->cms_deal_id = ArrayHelper::getValue($row, 'cms_deal_id') ?: ($oldDeals[(int)ArrayHelper::getValue($row, 'id')] ?? null);
             $item->sort = ($index + 1) * 100;
 
             if (!$item->save()) {
@@ -845,7 +923,7 @@ class ShopBill extends \skeeks\cms\base\ActiveRecord
      */
     public function getBill2payments()
     {
-        return $this->hasMany(ShopBill2payment::className(), ['shop_payment_id' => 'id']);
+        return $this->hasMany(ShopBill2payment::className(), ['shop_bill_id' => 'id']);
     }
 
 

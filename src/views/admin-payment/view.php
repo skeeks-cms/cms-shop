@@ -483,7 +483,7 @@ CSS
                             <?= $suggestion->getIsAmountMatched()
                                 ? 'Сумма платежа совпадает с суммой '.(count($suggestedBills) > 1 ? 'счетов' : 'счёта').'.'
                                 : 'Сумма платежа '.Yii::$app->formatter->asDecimal($model->amount, 2).' не совпадает с суммой '.(count($suggestedBills) > 1 ? 'счетов' : 'счёта').' '.Yii::$app->formatter->asDecimal($billsTotal, 2).'.'
-                                    .($suggestion->getCanLinkAll() ? '' : ' На все счета денег не хватает — привяжите один.'); ?>
+                                    .($model->amount < $billsTotal ? ' Сначала закроются старые счета, последний будет оплачен частично.' : ' Остаток станет авансом клиента.'); ?>
                         </span>
                     </div>
                 </div>
@@ -510,6 +510,8 @@ CSS
             </div>
         </section>
     <?php endif; ?>
+
+    <?= $this->render('_allocation', ['model' => $model, 'allocateAction' => $controller->createAction('allocate')]); ?>
 
     <?php if ($isBankImported) : ?>
         <section class="sx-payment-section">

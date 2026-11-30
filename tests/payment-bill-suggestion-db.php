@@ -135,20 +135,15 @@ try {
     check(suggested($payment("Оплата по счету №{$nextDay}")) === [], 'счёт следующего дня не предложен');
     check(suggested($payment("Оплата по счету №{$sameDay}")) === [$sameDay], 'счёт того же дня предложен');
 
-    // Два счёта, денег на один: разом нельзя, по одному — можно, оплачен только привязанный
+    // Два счёта, денег на один (П4б): привязать можно разом — первый оплачен
+    // полностью, второй получает остаток (здесь 0) и остаётся неоплаченным.
     $b1 = $bill(['cms_company_id' => $companyA->id]);
     $b2 = $bill(['cms_company_id' => $companyA->id]);
     $p = $payment("Оплата по счетам №{$b1} и №{$b2}");
     $s = new PaymentBillSuggestion(['payment' => ShopPayment::findOne($p->id)]);
-    check(count($s->getBills()) === 2 && !$s->getCanLinkAll(), 'два счёта на сумму больше платежа — привязать разом нельзя');
-    try {
-        (new PaymentBillSuggestion(['payment' => ShopPayment::findOne($p->id)]))->apply([$b1, $b2]);
-        check(false, 'apply двух счетов должен отказать');
-    } catch (yii\base\Exception $e) {
-        check(strpos($e->getMessage(), 'не хватает') !== false, 'apply двух счетов отказал');
-    }
-    (new PaymentBillSuggestion(['payment' => ShopPayment::findOne($p->id)]))->apply([$b1]);
-    check(ShopBill::findOne($b1)->paid_at && !ShopBill::findOne($b2)->paid_at, 'привязан и оплачен только выбранный счёт');
+    check(count($s->getBills()) === 2 && $s->getCanLinkAll(), 'два счёта на сумму больше платежа — можно привязать разом');
+    (new PaymentBillSuggestion(['payment' => ShopPayment::findOne($p->id)]))->apply([$b1, $b2]);
+    check(ShopBill::findOne($b1)->paid_at && !ShopBill::findOne($b2)->paid_at, 'оплачен только старый счёт, на второй денег не хватило');
 
     // Обычное сохранение без изменения связей не пересоздаёт их строки
     $rows = function ($paymentId) use ($db) {
@@ -160,7 +155,7 @@ try {
     $loaded->comment = $loaded->comment.' ';
     check($loaded->save() && $rows($p->id) === $before && $before, 'сохранение платежа без изменения счетов не пересоздаёт связи');
     $loaded = ShopPayment::findOne($p->id);
-    $loaded->bills = [$b1];
+    $loaded->bills = [$b1, $b2];
     check($loaded->save() && $rows($p->id) === $before, 'присвоение того же набора счетов не пересоздаёт связи');
 
     // Устаревший выбор: счёт не из подсказки — ошибка, а не частичная привязка

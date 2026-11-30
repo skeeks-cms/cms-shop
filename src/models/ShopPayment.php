@@ -21,6 +21,7 @@ use skeeks\cms\models\CmsUser;
 use skeeks\cms\money\models\MoneyCurrency;
 use skeeks\cms\money\Money;
 use skeeks\cms\shop\models\queries\ShopPaymentQuery;
+use skeeks\cms\shop\payment\PaymentAllocator;
 use Yii;
 use yii\helpers\ArrayHelper;
 
@@ -48,6 +49,7 @@ use yii\helpers\ArrayHelper;
  * @property int               $is_debit Дебет? (иначе кредит)
  *
  * @property string            $amount
+ * @property string|null       $allocated_amount Разнесено из платежа (null — платёж не разнесён суммами)
  * @property string            $currency_code
  *
  * @property string            $comment комментарий к платежу
@@ -91,6 +93,7 @@ use yii\helpers\ArrayHelper;
  *
  * @property ShopBill[]        $bills
  * @property CmsDeal[]         $deals
+ * @property float|null        $freeAmount Неразнесённый остаток платежа (аванс)
  *
  */
 class ShopPayment extends \skeeks\cms\base\ActiveRecord
@@ -140,6 +143,7 @@ class ShopPayment extends \skeeks\cms\base\ActiveRecord
             $this->amount = (float)$this->amount;
         });
 
+        $this->on(static::EVENT_BEFORE_UPDATE, [$this, "_beforeUpdate"]);
         $this->on(static::EVENT_AFTER_UPDATE, [$this, "_afterSave"]);
         $this->on(static::EVENT_AFTER_INSERT, [$this, "_afterSave"]);
         $this->on(static::EVENT_BEFORE_DELETE, [$this, "_beforeDelete"]);
@@ -148,49 +152,37 @@ class ShopPayment extends \skeeks\cms\base\ActiveRecord
         return parent::init();
     }
 
+    /**
+     * @var array строки связей со счетами до сохранения: RelationalBehavior при
+     *            смене счетов пересоздаёт их, суммы разноски восстанавливаются
+     */
+    private $_allocationSnapshot = [];
+
+    public function _beforeUpdate()
+    {
+        $this->_allocationSnapshot = ShopBill2payment::find()
+            ->select(['shop_bill_id', 'amount', 'source', 'created_by', 'created_at', 'updated_by', 'updated_at'])
+            ->andWhere(['shop_payment_id' => $this->id])
+            ->indexBy('shop_bill_id')
+            ->asArray()
+            ->all();
+    }
+
+    /**
+     * Счета платежа пересчитывает служба разноски: новые связи получают суммы,
+     * старые связи без сумм работают как раньше (весь платёж в каждый счёт),
+     * отвязанные счета могут стать неоплаченными.
+     */
     public function _afterSave()
     {
-        //Если есть привязанные счета, нужно проверить их статус оплаты
-        if ($this->bills) {
-            /**
-             * @var ShopBill $bill
-             */
-            foreach ($this->bills as $bill)
-            {
-                //Если связанный счет еще не оплачен
-                if (!$bill->paid_at) {
-                    //Берем все платежи по счету и считаем их сумму
-                    if ($bill->payments) {
-                        $amountPayemnt = 0;
-                        $lastPayment = null;
-                        foreach ($bill->payments as $payment)
-                        {
-                            $lastPayment = $payment;
-                            $amountPayemnt = $amountPayemnt + $payment->amount;
-                        }
-
-                        //Если сумма платежей больше или равна сумме счета, делаем его оплаченным
-                        if (static::isAmountEnoughForBill($amountPayemnt, $bill->amount)) {
-                            $bill->paid_at = $lastPayment->created_at;
-                            $bill->update(false, ['paid_at']);
-                        }
-                    }
-                }
-
-            }
-        }
-
-        //Счета, которые отвязали от платежа, пересчитываются: без этого платежа они могли перестать быть оплаченными
         $behavior = $this->getBehavior(RelationalBehavior::class);
-        $oldBills = $behavior ? (array)ArrayHelper::getValue($behavior->getOldRelations(), 'bills', []) : [];
-        if ($oldBills) {
-            $currentBillIds = ArrayHelper::getColumn((array)$this->bills, 'id');
-            foreach ($oldBills as $oldBill) {
-                if ($oldBill instanceof ShopBill && !in_array($oldBill->id, $currentBillIds)) {
-                    $this->_refreshUnlinkedBill($oldBill->id);
-                }
-            }
-        }
+        $oldRelations = $behavior ? $behavior->getOldRelations() : [];
+        $oldBillIds = array_key_exists('bills', $oldRelations) ? ArrayHelper::getColumn((array)$oldRelations['bills'], 'id') : null;
+
+        $snapshot = $this->_allocationSnapshot;
+        $this->_allocationSnapshot = [];
+
+        (new PaymentAllocator())->afterPaymentSaved($this, $snapshot, $oldBillIds);
     }
 
     /**
@@ -208,51 +200,22 @@ class ShopPayment extends \skeeks\cms\base\ActiveRecord
 
     public function _afterDelete()
     {
-        foreach ($this->_deletingBillIds as $billId) {
-            $this->_refreshUnlinkedBill($billId);
-        }
+        (new PaymentAllocator())->afterPaymentDeleted($this->_deletingBillIds, $this->id);
         $this->_deletingBillIds = [];
     }
 
     /**
-     * Счет, от которого отвязали этот платеж (или платеж удалили), остается оплаченным,
-     * только если оставшихся привязанных платежей хватает на его сумму.
-     * Счет, оплаченный другим платежом через платежную систему (shop_payment_id), не трогаем.
+     * Неразнесённый остаток платежа (для входящего — аванс клиента); null —
+     * платёж не разнесён суммами.
      *
-     * @param int $billId
+     * @return float|null
      */
-    protected function _refreshUnlinkedBill($billId)
+    public function getFreeAmount()
     {
-        $bill = ShopBill::findOne($billId);
-        if (!$bill || !$bill->paid_at) {
-            return;
-        }
-
-        if ($bill->shop_payment_id && $bill->shop_payment_id != $this->id) {
-            return;
-        }
-
-        $amountPayment = 0;
-        foreach ($bill->payments as $payment) {
-            if ($payment->id == $this->id) {
-                continue;
-            }
-            $amountPayment = $amountPayment + $payment->amount;
-        }
-
-        if (static::isAmountEnoughForBill($amountPayment, $bill->amount)) {
-            return;
-        }
-
-        $bill->paid_at = null;
-        $attributes = ['paid_at'];
-        if ($bill->shop_payment_id) {
-            $bill->shop_payment_id = null;
-            $attributes[] = 'shop_payment_id';
-        }
-        $bill->update(false, $attributes);
+        return PaymentAllocator::freeAmount($this);
     }
 
+    /**
     /**
      * Compares amounts with the same two-decimal precision used to display and
      * settle payments. Bill discounts may leave fractions of a kopeck in the
@@ -761,7 +724,7 @@ class ShopPayment extends \skeeks\cms\base\ActiveRecord
      */
     public function getBill2payments()
     {
-        return $this->hasMany(ShopBill2payment::className(), ['shop_bill_id' => 'id']);
+        return $this->hasMany(ShopBill2payment::className(), ['shop_payment_id' => 'id']);
     }
 
 

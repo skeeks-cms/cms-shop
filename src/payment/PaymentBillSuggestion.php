@@ -372,19 +372,15 @@ class PaymentBillSuggestion extends BaseObject
     }
 
     /**
-     * Можно привязать все предложенные счета разом. Несколько счетов — только
-     * если денег платежа хватает на все: иначе действующие правила оплаты
-     * засчитали бы весь платёж каждому счёту и отметили оплаченными все
-     * (распределение сумм по счетам — этап П4б). Тогда — по одному счёту.
+     * Можно привязать все предложенные счета разом: служба разноски
+     * ({@see PaymentAllocator}) раздаёт платёж по счетам суммами, сначала старые
+     * счета; не хватило — последний оплачен частично, осталось — аванс.
      *
      * @return bool
      */
     public function getCanLinkAll()
     {
-        $bills = $this->getBills();
-
-        return count($bills) === 1
-            || ($bills && ShopPayment::isAmountEnoughForBill($this->payment->amount, $this->getBillsTotal()));
+        return (bool)$this->getBills();
     }
 
     /**
@@ -421,7 +417,7 @@ class PaymentBillSuggestion extends BaseObject
      *
      * Принимается только то, что подсказка предлагает прямо сейчас: каждый
      * выбранный счёт должен в ней быть (иначе ошибка, а не частичная
-     * привязка), несколько счетов — только если на них хватает денег.
+     * привязка). Суммы по счетам раздаёт служба разноски ({@see PaymentAllocator}).
      * Проверка и запись идут в одной транзакции с блокировкой платежа и счетов.
      *
      * @param int[] $billIds
@@ -454,10 +450,6 @@ class PaymentBillSuggestion extends BaseObject
                     throw new Exception('Подсказка устарела: счёт №'.$billId.' уже оплачен, отменён, недоступен или платёж уже привязан. Обновите карточку платежа.');
                 }
                 $bills[] = $offered[$billId];
-            }
-
-            if (count($bills) > 1 && !ShopPayment::isAmountEnoughForBill($payment->amount, $fresh->getBillsTotal($bills))) {
-                throw new Exception('Суммы платежа не хватает на все счета. Привяжите счета по одному.');
             }
 
             $deals = $fresh->getDeals($bills);

@@ -178,6 +178,9 @@ class ShopComponent extends Component implements BootstrapInterface
         }
 
         if ($application instanceof Application) {
+            // «Расчёты» в карточках компании и клиента, «Оплата услуги» в услуге (П4б).
+            \skeeks\cms\shop\payment\AllocationCardBlocks::register();
+
             Event::on(BackendComponent::class, "beforeRun", function (Event $e) {
                 $backendComponent = $e->sender;
                 //Если это сайт поставщика, у него будет свое меню
