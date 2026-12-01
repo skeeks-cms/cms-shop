@@ -6,11 +6,13 @@
  * @var $this yii\web\View
  * @var $model \skeeks\cms\shop\models\ShopPayment
  * @var $allocateAction \skeeks\cms\backend\actions\BackendModelAction|null
+ * @var $payerAction \skeeks\cms\backend\actions\BackendModelAction|null «Сделать плательщиком счёта»
  */
 
 use skeeks\cms\backend\widgets\BackendEntityLink;
 use skeeks\cms\shop\models\ShopBill2payment;
 use skeeks\cms\shop\payment\PaymentAllocator;
+use skeeks\cms\shop\payment\PayerCheck;
 use yii\helpers\Html;
 
 $allocator = new PaymentAllocator();
@@ -103,6 +105,19 @@ CSS
                             'content'      => Html::encode('№'.$bill->id.' от '.$formatter->asDate($bill->created_at)),
                         ]); ?>
                         <div class="sx-allocation-note"><?= Html::encode($state.($link && $link->source ? ' · '.($sourceLabels[$link->source] ?? $link->source) : '')); ?></div>
+                        <?php if ($payerMismatch = PayerCheck::mismatch($bill, $model)) : ?>
+                            <div class="sx-allocation-note is-warning">
+                                Плательщик счёта — <?= Html::encode(PayerCheck::contractorName($payerMismatch['billPayer'])); ?>, а платил <?= Html::encode(PayerCheck::contractorName($payerMismatch['payer'])); ?>.
+                                <?php if ($payerMismatch['hasDocuments']) : ?>
+                                    Документы по счёту выставлены на другое юрлицо — проверьте их.
+                                <?php endif; ?>
+                            </div>
+                            <?php if ($link && !$payerMismatch['hasDocuments'] && $canEdit && $payerAction && $payerAction->isAllow) : ?>
+                                <button type="submit" class="btn btn-default btn-xs" formaction="<?= Html::encode($payerAction->url); ?>" name="payer_bill_id" value="<?= (int)$bill->id; ?>">
+                                    Сделать плательщиком счёта <?= Html::encode(PayerCheck::contractorName($payerMismatch['payer'])); ?>
+                                </button>
+                            <?php endif; ?>
+                        <?php endif; ?>
                     </td>
                     <td class="is-num"><?= $money($bill->amount); ?></td>
                     <td class="is-num"><?= $money($others); ?></td>

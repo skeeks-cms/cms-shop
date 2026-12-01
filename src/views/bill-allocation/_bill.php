@@ -8,11 +8,15 @@
  * @var $bill \skeeks\cms\shop\models\ShopBill
  * @var $advanceAction \skeeks\cms\backend\actions\BackendModelAction|null
  * @var $itemDealsAction \skeeks\cms\backend\actions\BackendModelAction|null
+ * @var $payerAction \skeeks\cms\backend\actions\BackendModelAction|null «Сделать плательщиком счёта»
  */
 
 use skeeks\cms\backend\widgets\BackendEntityLink;
 use skeeks\cms\shop\payment\AllocationCardBlocks;
+use skeeks\cms\shop\payment\PayerCheck;
 use skeeks\cms\shop\payment\PaymentAllocator;
+
+$payerAction = $payerAction ?? null;
 use yii\helpers\Html;
 
 if (!AllocationCardBlocks::canSeeMoney($bill->cms_company_id, $bill->cms_user_id)) {
@@ -56,6 +60,7 @@ $this->registerCss(<<<CSS
 .sx-bill-pay-note { color: var(--sx-color-text-muted, #777); font-size: 0.9em; }
 .sx-bill-pay-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
 .sx-bill-pay-wrap { overflow-x: auto; }
+.sx-bill-payer-warning { padding: 12px 14px; margin-bottom: 12px; border-left: 3px solid var(--sx-color-warning, #e0a800); }
 CSS
 );
 ?>
@@ -68,6 +73,23 @@ CSS
             <div class="sx-surface"><div class="sx-bill-pay-label">Осталось оплатить</div><div class="sx-bill-pay-value"><?= $money($remaining); ?></div></div>
         <?php endif; ?>
     </div>
+
+    <?php foreach (PayerCheck::billMismatches($bill) as $payerMismatch) : ?>
+        <div class="sx-surface sx-bill-payer-warning">
+            <b>Плательщик не совпадает с оплатой.</b>
+            Счёт выставлен на <?= Html::encode(PayerCheck::contractorName($payerMismatch['billPayer'])); ?>,
+            а платёж №<?= (int)$payerMismatch['payment']->id; ?> пришёл от <?= Html::encode(PayerCheck::contractorName($payerMismatch['payer'])); ?>.
+            <?php if ($payerMismatch['hasDocuments']) : ?>
+                Документы по счёту выставлены на другое юрлицо — проверьте их у бухгалтера.
+            <?php elseif ($payerAction && $payerAction->isAllow) : ?>
+                <?= Html::beginForm($payerAction->url, 'post', ['data-pjax' => '0', 'style' => 'margin-top: 8px;']); ?>
+                    <?= Html::hiddenInput('op_key', Yii::$app->security->generateRandomString(16)); ?>
+                    <?= Html::hiddenInput('payment_id', (int)$payerMismatch['payment']->id); ?>
+                    <button type="submit" class="btn btn-default">Сделать плательщиком счёта <?= Html::encode(PayerCheck::contractorName($payerMismatch['payer'])); ?></button>
+                <?= Html::endForm(); ?>
+            <?php endif; ?>
+        </div>
+    <?php endforeach; ?>
 
     <?php if ($rows) : ?>
         <div class="sx-bill-pay-wrap">

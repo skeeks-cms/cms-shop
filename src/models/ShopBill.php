@@ -530,6 +530,15 @@ class ShopBill extends \skeeks\cms\base\ActiveRecord
 
     public function ensureSnapshotData($event = null)
     {
+        // Новый счёт компании без плательщика (API, импорт): плательщик — юрлицо
+        // компании, которое платило последним (PayerCheck, решение 01.12.2026).
+        if ($this->isNewRecord && !$this->sender_contractor_id && $this->cms_company_id && $this->company) {
+            $allowed = \yii\helpers\ArrayHelper::getColumn($this->company->contractors, 'id');
+            if ($allowed && ($payer = \skeeks\cms\shop\payment\PayerCheck::defaultPayer($this->cms_company_id, null, $allowed))) {
+                $this->sender_contractor_id = $payer->id;
+            }
+        }
+
         if ($this->isNewRecord || $this->isAttributeChanged('cms_company_id') || !$this->company_name) {
             $this->company_name = $this->company ? (string)$this->company->name : $this->company_name;
         }

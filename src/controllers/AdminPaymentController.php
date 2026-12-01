@@ -36,6 +36,7 @@ use skeeks\cms\shop\models\ShopPaySystem;
 use skeeks\cms\shop\models\ShopStore;
 use skeeks\cms\shop\payment\PaymentAllocator;
 use skeeks\cms\shop\payment\PaymentBillSuggestion;
+use skeeks\cms\shop\payment\PayerCheck;
 use skeeks\cms\shop\widgets\PaymentFiltersWidget;
 use skeeks\cms\widgets\AjaxSelectModel;
 use skeeks\cms\widgets\formInputs\daterange\DaterangeInputWidget;
@@ -110,6 +111,19 @@ class AdminPaymentController extends BackendModelStandartController
                 'name'           => 'Разнести платёж',
                 'isVisible'      => false,
                 'callback'       => [$this, 'allocate'],
+                'accessCallback' => function () {
+                    $updateAction = $this->createAction('update');
+
+                    return $updateAction && $updateAction->isAllow;
+                },
+            ],
+
+            // «Сделать плательщиком счёта» плательщика этого платежа (POST only).
+            "bill-payer" => [
+                'class'          => BackendModelAction::class,
+                'name'           => 'Плательщик счёта',
+                'isVisible'      => false,
+                'callback'       => [$this, 'billPayer'],
                 'accessCallback' => function () {
                     $updateAction = $this->createAction('update');
 
@@ -798,6 +812,40 @@ HTML
                 $message .= ' Не разнесено (аванс клиента): '.\Yii::$app->formatter->asDecimal($payment->freeAmount, 2).' '.$payment->currency_code.'.';
             }
             \Yii::$app->session->setFlash(PaymentBillSuggestion::FLASH, ['success', $message]);
+        } catch (\yii\base\Exception $e) {
+            \Yii::$app->session->setFlash(PaymentBillSuggestion::FLASH, ['danger', $e->getMessage()]);
+        }
+
+        return $this->redirect(['view', $this->requestPkParamName => $payment->id]);
+    }
+
+    /**
+     * «Сделать плательщиком счёта»: плательщик платежа становится плательщиком
+     * привязанного счёта (только без документов, PayerCheck).
+     *
+     * @param BackendModelAction $action
+     * @return \yii\web\Response
+     */
+    public function billPayer(BackendModelAction $action)
+    {
+        $request = \Yii::$app->request;
+        if (!$request->isPost) {
+            throw new BadRequestHttpException('Нужен POST-запрос');
+        }
+
+        /** @var ShopPayment $payment */
+        $payment = $action->model;
+        $billId = (int)$request->post('payer_bill_id');
+        $bill = ShopBill::find()->forManager()->andWhere([ShopBill::tableName().'.id' => $billId])->one();
+        $key = preg_replace('/[^a-zA-Z0-9_.-]/', '', (string)$request->post('op_key'));
+        try {
+            if (!$bill) {
+                throw new \yii\base\Exception('Счёт не найден или недоступен.');
+            }
+            $result = PayerCheck::applyPaymentPayer($bill, $payment, 'bill-payer:'.$billId.':'.$payment->id.':'.$key);
+            \Yii::$app->session->setFlash(PaymentBillSuggestion::FLASH, ['success', !empty($result['repeated'])
+                ? 'Плательщик счёта уже изменён.'
+                : 'Плательщик счёта №'.$billId.' изменён на '.PayerCheck::contractorName(PayerCheck::paymentPayer($payment)).'.']);
         } catch (\yii\base\Exception $e) {
             \Yii::$app->session->setFlash(PaymentBillSuggestion::FLASH, ['danger', $e->getMessage()]);
         }

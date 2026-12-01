@@ -452,6 +452,12 @@ CSS
                         <?php foreach ($suggestedBills as $suggestedBill) : ?>
                             <li>
                                 <?= Html::encode($suggestedBill->asText().' на '.$suggestedBill->money.($suggestedBill->description ? ' — '.$suggestedBill->description : '')); ?>
+                                <?php if ($payerMismatch = \skeeks\cms\shop\payment\PayerCheck::mismatch($suggestedBill, $model)) : ?>
+                                    <div class="sx-payment-suggestion-note is-warning">
+                                        Плательщик счёта — <?= Html::encode(\skeeks\cms\shop\payment\PayerCheck::contractorName($payerMismatch['billPayer'])); ?>, а платил <?= Html::encode(\skeeks\cms\shop\payment\PayerCheck::contractorName($payerMismatch['payer'])); ?>.
+                                        <?= $payerMismatch['hasDocuments'] ? 'Документы по счёту выставлены на другое юрлицо.' : 'После привязки плательщика счёта можно исправить одной кнопкой в разнесении.'; ?>
+                                    </div>
+                                <?php endif; ?>
                             </li>
                         <?php endforeach; ?>
                         <?php foreach ($suggestedDeals as $suggestedDeal) : ?>
@@ -511,7 +517,11 @@ CSS
         </section>
     <?php endif; ?>
 
-    <?= $this->render('_allocation', ['model' => $model, 'allocateAction' => $controller->createAction('allocate')]); ?>
+    <?= $this->render('_allocation', [
+        'model'          => $model,
+        'allocateAction' => $controller->createAction('allocate'),
+        'payerAction'    => $controller->createAction('bill-payer'),
+    ]); ?>
 
     <?php if ($isBankImported) : ?>
         <section class="sx-payment-section">
