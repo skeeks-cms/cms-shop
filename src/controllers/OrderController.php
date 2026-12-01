@@ -143,6 +143,37 @@ class OrderController extends Controller
      * @return mixed
      * @throws NotFoundHttpException
      */
+    /**
+     * Почему заказ нельзя отправить на онлайн-оплату (null — можно).
+     *
+     * @param ShopOrder $shopOrder
+     * @return array|null ['model' => ShopBill|null, 'title' =>, 'text' =>]
+     */
+    protected function payBlockedMessage(ShopOrder $shopOrder)
+    {
+        if ($shopOrder->paid_at) {
+            return ['model' => null, 'title' => 'Заказ оплачен', 'text' => 'Заказ №'.$shopOrder->id.' уже оплачен. Спасибо!'];
+        }
+        $bills = \skeeks\cms\shop\models\ShopBill::find()
+            ->andWhere(['shop_order_id' => $shopOrder->id, 'closed_at' => null])
+            ->orderBy(['id' => SORT_DESC])
+            ->all();
+        foreach ($bills as $bill) {
+            if ($bill->paid_at) {
+                return ['model' => $bill, 'title' => 'Заказ оплачен', 'text' => 'Счёт по заказу №'.$shopOrder->id.' уже оплачен. Спасибо!'];
+            }
+            if ($bill->isPartiallyPaid) {
+                $formatter = \Yii::$app->formatter;
+                return ['model' => $bill, 'title' => 'Заказ оплачен частично',
+                    'text' => 'По заказу оплачено '.$formatter->asDecimal($bill->paidTotal, 2).' '.$bill->currency_code
+                        .', осталось оплатить '.$formatter->asDecimal($bill->remainingAmount, 2).' '.$bill->currency_code
+                        .'. Онлайн-оплата остатка недоступна — свяжитесь с менеджером, он подскажет, как оплатить.'];
+            }
+        }
+
+        return null;
+    }
+
     public function actionPay()
     {
         /**
@@ -176,6 +207,14 @@ class OrderController extends Controller
         //Без способа оплаты (пустой заказ, способ удалён или его модуль не подключён) — 404, а не 500
         if (!$shopOrder->shopPaySystem || !$shopOrder->shopPaySystem->handler) {
             throw new NotFoundHttpException('Для этого заказа не выбран способ оплаты.');
+        }
+
+        // Оплаченный заказ и заказ с частично оплаченным счётом в платёжную систему не
+        // ведём: обработчик выставил бы полную сумму ещё раз (П4б). Проверка — до
+        // обработчика, способы оплаты вне сайта (Яндекс) ей не мешают.
+        if ($message = $this->payBlockedMessage($shopOrder)) {
+            $this->view->title = $message['title'];
+            return $this->render('@skeeks/cms/shop/views/shop-bill/go-message', $message);
         }
 
         return $shopOrder->shopPaySystem->handler->actionPayOrder($shopOrder);

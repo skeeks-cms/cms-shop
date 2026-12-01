@@ -229,6 +229,10 @@ references/payment-allocation.md; здесь — устройство кода �
   доли целыми копейками, работа до миграции через PaymentAllocator::isReady(),
   safeDown с отказом после первой разноски) — умение, payment-allocation.md;
   тест tests/payment-allocation-review.php.
+- Оплата заказа (OrderController::actionPay): оплаченный заказ и заказ с оплаченным
+  или частично оплаченным счётом в шлюз не идут — страница shop-bill/go-message;
+  проверка после «нет способа оплаты» (404) и до обработчика. Тест — в пакете
+  cms-shop-paysystem-tinkoff, tests/notify-repeat.php.
 Тест tests/payment-allocation.php (PAYMENT_ALLOCATION_TEST=local, в транзакции
 с откатом; TEST_COMPANY_ID): два счёта одним платежом, частичная оплата,
 переплата → аванс → зачёт, повтор по ключу, счёт на две услуги и строка с
