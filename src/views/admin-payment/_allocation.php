@@ -28,6 +28,8 @@ if (!$bills && !$isAllocated) {
 }
 
 $links = ShopBill2payment::find()->andWhere(['shop_payment_id' => $model->id])->indexBy('shop_bill_id')->all();
+// Старая онлайн-оплата этим платежом (ссылка в счёте без строки связи) — тоже назначение.
+$implicit = PaymentAllocator::implicitGatewayBills($model);
 $plan = $isAllocated ? null : $allocator->plan($model);
 $formatter = Yii::$app->formatter;
 $money = static function ($value) use ($formatter, $model) {
@@ -87,10 +89,12 @@ CSS
                 $link = $links[$bill->id] ?? null;
                 if ($link && $link->amount !== null) {
                     $value = round((float)$link->amount, 2);
+                } elseif (isset($implicit[(int)$bill->id])) {
+                    $value = $implicit[(int)$bill->id];
                 } else {
                     $value = $plan ? ($plan['bills'][(int)$bill->id] ?? 0) : 0;
                 }
-                $shown = $link || $value > 0 || $canEdit;
+                $shown = $link || isset($implicit[(int)$bill->id]) || $value > 0 || $canEdit;
                 if (!$shown) {
                     continue;
                 }
@@ -133,7 +137,7 @@ CSS
                             <?= $money($value); ?>
                         <?php endif; ?>
                     </td>
-                    <td><?= $link ? '' : '<span class="sx-allocation-note">не привязан</span>'; ?></td>
+                    <td><?= $link ? '' : (isset($implicit[(int)$bill->id]) ? '<span class="sx-allocation-note">оплачен онлайн</span>' : '<span class="sx-allocation-note">не привязан</span>'); ?></td>
                 </tr>
             <?php endforeach; ?>
             </tbody>

@@ -408,6 +408,9 @@ class PaymentAllocator
             $isNewMode = $payment->allocated_amount !== null || ($links && !$hadLegacy);
 
             if ($isNewMode) {
+                // Старая онлайн-оплата этим платежом — тоже связь с суммой, до раздачи новым.
+                $this->materializeGatewayRefs($payment);
+                $links = ShopBill2payment::find()->andWhere(['shop_payment_id' => $payment->id])->indexBy('shop_bill_id')->all();
                 $this->fill($payment, $links, static::SOURCE_AUTO);
             }
 
@@ -431,7 +434,34 @@ class PaymentAllocator
     {
         $this->transaction(function () use ($bill) {
             $this->lock(ShopBill::tableName(), [$bill->id]);
-            $this->recalcBill(ShopBill::findOne($bill->id));
+            $bill = ShopBill::findOne($bill->id);
+            // Счёт уменьшили: лишнее из платежей (сначала из последних) освобождается и
+            // становится их неразнесённым остатком — авансом клиента. Старые связи без
+            // сумм не трогаем.
+            $links = ShopBill2payment::find()->alias('bp')
+                ->innerJoin(['p' => ShopPayment::tableName()], 'p.id = bp.shop_payment_id')
+                ->andWhere(['bp.shop_bill_id' => $bill->id])
+                ->andWhere(['not', ['bp.amount' => null]])
+                ->orderBy(['p.created_at' => SORT_DESC, 'p.id' => SORT_DESC])
+                ->all();
+            $excess = static::money(static::billPaidAmount($bill) - static::money($bill->amount));
+            foreach ($links as $link) {
+                if ($excess <= 0) {
+                    break;
+                }
+                $cut = static::money(min((float)$link->amount, $excess));
+                if ($cut <= 0) {
+                    continue;
+                }
+                $this->lock(ShopPayment::tableName(), [$link->shop_payment_id]);
+                ShopBill2payment::updateAll(['amount' => static::money((float)$link->amount - $cut)], ['id' => $link->id]);
+                $payment = ShopPayment::findOne($link->shop_payment_id);
+                $allocated = (float)ShopBill2payment::find()->andWhere(['shop_payment_id' => $payment->id])->sum('COALESCE(amount, 0)');
+                $payment->allocated_amount = static::money($allocated);
+                $payment->updateAttributes(['allocated_amount']);
+                $excess = static::money($excess - $cut);
+            }
+            $this->recalcBill($bill);
             $paymentIds = ShopBill2payment::find()->select('shop_payment_id')->andWhere(['shop_bill_id' => $bill->id])->andWhere(['not', ['amount' => null]])->column();
             foreach (ShopPayment::find()->andWhere(['id' => $paymentIds ?: [0]])->all() as $payment) {
                 $this->recalcPaymentDeals($payment);
@@ -466,6 +496,10 @@ class PaymentAllocator
     {
         $bills = $this->candidateBills($payment, $billIds);
         $available = static::money($payment->amount);
+        // Деньги старой онлайн-оплаты (ссылка shop_payment_id без строки связи) уже потрачены.
+        foreach (static::implicitGatewayBills($payment) as $spent) {
+            $available = max(0.0, static::money($available - $spent));
+        }
         if ($billIds !== null) {
             // Разноска только по выбранным счетам: деньги, уже отнесённые на другие
             // счета этого платежа, остаются там и тратиться второй раз не могут.
@@ -502,6 +536,8 @@ class PaymentAllocator
     {
         $table = ShopBill::tableName();
         $linked = ShopBill2payment::find()->select('shop_bill_id')->andWhere(['shop_payment_id' => $payment->id])->column();
+        // И счета старой онлайн-оплаты этим платежом (только ссылка shop_payment_id).
+        $linked = array_merge($linked, array_keys(static::implicitGatewayBills($payment)));
 
         $query = ShopBill::find()->forManager();
         $query->andWhere([$table.'.currency_code' => $this->currency($payment)]);
@@ -723,11 +759,22 @@ class PaymentAllocator
             $shares = static::dealShares($bill);
             $share = $shares[(int)$deal->id] ?? 0;
             $billAmount = static::money($bill->amount);
-            if ($billAmount > 0) {
+            $amountLinks = static::isReady()
+                ? ShopBill2payment::find()->select('amount')->andWhere(['shop_bill_id' => $bill->id])->andWhere(['not', ['amount' => null]])->column()
+                : [];
+            if ($billAmount <= 0) {
+                $paid = 0;
+            } elseif ($amountLinks) {
+                // Как записано в платежах (cms_deal2payment): каждая оплата делится отдельно
+                // целыми копейками — сумма по услугам совпадает с записанной.
+                $paid = 0;
+                foreach ($amountLinks as $linkAmount) {
+                    $paid += static::splitKopecks($linkAmount, $shares)[(int)$deal->id] ?? 0;
+                }
+                $paid = static::money(min($paid, $share));
+            } else {
                 $paidBill = $bill->paid_at ? $billAmount : min($billAmount, static::billPaidAmount($bill));
                 $paid = static::splitKopecks($paidBill, $shares)[(int)$deal->id] ?? 0;
-            } else {
-                $paid = 0;
             }
             $currency = (string)$bill->currency_code;
             $result[$currency]['billed'] = static::money(($result[$currency]['billed'] ?? 0) + $share);
@@ -803,7 +850,12 @@ class PaymentAllocator
         }
 
         if ($attributes) {
-            $bill->update(false, array_unique($attributes));
+            static::$_internalUpdate++;
+            try {
+                $bill->update(false, array_unique($attributes));
+            } finally {
+                static::$_internalUpdate--;
+            }
         }
 
         if ($hasAmounts) {
@@ -813,25 +865,64 @@ class PaymentAllocator
         }
 
         if ($event) {
-            // Переход записывается в журнал той же транзакцией: событие уходит, только
-            // если запись пережила фиксацию (откат точки сохранения её уберёт). Ключ —
-            // свой у каждого перехода: повторная оплата после снятия «оплачен» — новый.
-            $eventKey = ($event == static::EVENT_BILL_PAID ? 'bill-paid:' : 'bill-unpaid:').$bill->id.':'.\Yii::$app->security->generateRandomString(16);
-            if (static::isReady()) {
-                $op = new ShopPaymentAllocationOp([
-                    'event_key'    => $eventKey,
-                    'action'       => $event == static::EVENT_BILL_PAID ? 'bill-paid' : 'bill-unpaid',
-                    'shop_bill_id' => $bill->id,
-                    'result'       => Json::encode(['paid_at' => $bill->paid_at ? (int)$bill->paid_at : null]),
-                ]);
-                $op->save(false);
-            }
-            $this->_events[] = new AllocationEvent([
-                'name'     => $event,
-                'bill'     => $bill,
-                'eventKey' => $eventKey,
-            ]);
+            $this->addTransition($bill, $event);
         }
+    }
+
+    /**
+     * @var int счёт обновляет сама служба (переход она записывает сама)
+     */
+    private static $_internalUpdate = 0;
+
+    /**
+     * Отметку «оплачен» счёта меняет служба разноски (а не шлюз или человек).
+     *
+     * @return bool
+     */
+    public static function isInternalUpdate()
+    {
+        return static::$_internalUpdate > 0;
+    }
+
+    /**
+     * Переход счёта, сделанный не службой: шлюз или код поставил или снял paid_at
+     * сам. Записывается так же, как переходы службы.
+     *
+     * @param ShopBill $bill
+     * @param string   $event EVENT_BILL_PAID | EVENT_BILL_UNPAID
+     */
+    public function recordTransition(ShopBill $bill, $event)
+    {
+        $this->transaction(function () use ($bill, $event) {
+            $this->addTransition($bill, $event);
+        });
+    }
+
+    /**
+     * Переход записывается в журнал той же транзакцией: событие уходит, только если
+     * запись пережила фиксацию (откат точки сохранения её уберёт). Ключ свой у
+     * каждого перехода: повторная оплата после снятия «оплачен» — новый переход.
+     *
+     * @param ShopBill $bill
+     * @param string   $event
+     */
+    protected function addTransition(ShopBill $bill, $event)
+    {
+        $eventKey = ($event == static::EVENT_BILL_PAID ? 'bill-paid:' : 'bill-unpaid:').$bill->id.':'.\Yii::$app->security->generateRandomString(16);
+        if (static::isReady()) {
+            $op = new ShopPaymentAllocationOp([
+                'event_key'    => $eventKey,
+                'action'       => $event == static::EVENT_BILL_PAID ? 'bill-paid' : 'bill-unpaid',
+                'shop_bill_id' => $bill->id,
+                'result'       => Json::encode(['paid_at' => $bill->paid_at ? (int)$bill->paid_at : null]),
+            ]);
+            $op->save(false);
+        }
+        $this->_events[] = new AllocationEvent([
+            'name'     => $event,
+            'bill'     => $bill,
+            'eventKey' => $eventKey,
+        ]);
     }
 
     /**
@@ -906,6 +997,7 @@ class PaymentAllocator
     {
         $this->lock(ShopPayment::tableName(), [$payment->id]);
         $payment->refresh();
+        $this->materializeGatewayRefs($payment);
         $links = ShopBill2payment::find()->andWhere(['shop_payment_id' => $payment->id])->indexBy('shop_bill_id')->all();
         // Блокируем все затронутые счета (новые суммы и снимаемые связи) в одном порядке.
         $touchedBillIds = array_unique(array_merge(array_map('intval', array_keys($amounts)), $replace ? array_map('intval', array_keys($links)) : []));
@@ -1069,6 +1161,50 @@ class PaymentAllocator
     }
 
     /**
+     * Счета, оплаченные этим платежом только по ссылке shop_payment_id (старая онлайн-
+     * оплата без строки связи), и сколько платёж на них потратил.
+     *
+     * @param ShopPayment $payment
+     * @return float[] shop_bill_id => сумма
+     */
+    public static function implicitGatewayBills(ShopPayment $payment)
+    {
+        $result = [];
+        $available = static::money($payment->amount);
+        $bills = ShopBill::find()
+            ->andWhere(['shop_payment_id' => $payment->id])
+            ->andWhere(['not exists', ShopBill2payment::find()->alias('ig')->andWhere(new Expression('ig.shop_bill_id = '.ShopBill::tableName().'.id'))->andWhere(['ig.shop_payment_id' => $payment->id])])
+            ->orderBy(['id' => SORT_ASC])
+            ->all();
+        foreach ($bills as $bill) {
+            $give = static::money(min($available, (float)$bill->amount));
+            $result[(int)$bill->id] = $give;
+            $available = max(0.0, static::money($available - $give));
+        }
+
+        return $result;
+    }
+
+    /**
+     * Старую онлайн-оплату (только ссылка shop_payment_id) записать обычной связью с
+     * суммой: иначе разноска не видит, что деньги платежа уже ушли на этот счёт, и
+     * отдаёт их второй раз.
+     *
+     * @param ShopPayment $payment
+     */
+    protected function materializeGatewayRefs(ShopPayment $payment)
+    {
+        if (!static::isReady()) {
+            return;
+        }
+        foreach (static::implicitGatewayBills($payment) as $billId => $amount) {
+            $link = new ShopBill2payment(['shop_bill_id' => $billId, 'shop_payment_id' => $payment->id]);
+            $link->save(false);
+            ShopBill2payment::updateAll(['amount' => $amount, 'source' => static::SOURCE_GATEWAY], ['id' => $link->id]);
+        }
+    }
+
+    /**
      * @param ShopPayment $payment
      * @return float[] текущая разноска платежа: shop_bill_id => сумма
      */
@@ -1120,6 +1256,13 @@ class PaymentAllocator
             ]);
             if (!$op->save()) {
                 throw new Exception('Не удалось записать операцию разноски: '.implode(' ', $op->getFirstErrors()));
+            }
+            // «Платёж разнесён» привязан к записи этой операции: откат (предпросмотр
+            // API) уберёт запись, и событие не уйдёт.
+            foreach ($this->_events as $event) {
+                if ($event->name === static::EVENT_ALLOCATED && !$event->eventKey) {
+                    $event->eventKey = $eventKey;
+                }
             }
 
             return $result;
@@ -1202,12 +1345,7 @@ class PaymentAllocator
         foreach ($events as $event) {
             // Операция могла быть отменена откатом точки сохранения внутри внешней
             // транзакции: доставляем только переходы, чья запись в журнале сохранилась.
-            if (in_array($event->name, [static::EVENT_BILL_PAID, static::EVENT_BILL_UNPAID], true) && static::isReady()
-                && !ShopPaymentAllocationOp::find()->andWhere(['event_key' => $event->eventKey])->exists()
-            ) {
-                continue;
-            }
-            if ($event->name === static::EVENT_ALLOCATED && $event->payment && !ShopPayment::find()->andWhere(['id' => $event->payment->id])->exists()) {
+            if (static::isReady() && (!$event->eventKey || !ShopPaymentAllocationOp::find()->andWhere(['event_key' => $event->eventKey])->exists())) {
                 continue;
             }
             Event::trigger(static::class, $event->name, $event);

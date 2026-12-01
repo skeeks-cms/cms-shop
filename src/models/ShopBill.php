@@ -169,6 +169,7 @@ class ShopBill extends \skeeks\cms\base\ActiveRecord
         $this->on(self::EVENT_AFTER_INSERT, [$this, "_allocateGatewayPayment"]);
         $this->on(self::EVENT_AFTER_UPDATE, [$this, "_allocateGatewayPayment"]);
         $this->on(self::EVENT_AFTER_UPDATE, [$this, "_recalcPaymentAfterAmountChange"]);
+        $this->on(self::EVENT_AFTER_UPDATE, [$this, "_recordPaidTransition"]);
         parent::init();
 
         /*$this->on(self::EVENT_AFTER_INSERT, [$this, '_notifyCreate']);
@@ -218,6 +219,25 @@ class ShopBill extends \skeeks\cms\base\ActiveRecord
             return;
         }
         (new PaymentAllocator())->afterBillAmountChanged($this);
+    }
+
+    /**
+     * Отметку «оплачен» поставил или снял не разносчик (платёжная система ставит
+     * paid_at сама): переход всё равно записывается и даёт событие billPaid /
+     * billUnpaid — вход продления услуг (П4).
+     *
+     * @param AfterSaveEvent $event
+     */
+    public function _recordPaidTransition(AfterSaveEvent $event)
+    {
+        if (!array_key_exists('paid_at', $event->changedAttributes) || PaymentAllocator::isInternalUpdate() || !PaymentAllocator::isReady()) {
+            return;
+        }
+        $was = (bool)$event->changedAttributes['paid_at'];
+        if ($was === (bool)$this->paid_at) {
+            return;
+        }
+        (new PaymentAllocator())->recordTransition($this, $this->paid_at ? PaymentAllocator::EVENT_BILL_PAID : PaymentAllocator::EVENT_BILL_UNPAID);
     }
 
     /**
@@ -644,8 +664,10 @@ class ShopBill extends \skeeks\cms\base\ActiveRecord
             ->all() : [];
         $takeOldDeal = function ($row) use (&$oldItems) {
             $id = (int)ArrayHelper::getValue($row, 'id');
-            if ($id && isset($oldItems[$id])) {
-                $deal = $oldItems[$id]['cms_deal_id'];
+            if ($id) {
+                // Номер строки этого счёта — однозначно (переименование не мешает); чужой
+                // номер или строка без услуги — без услуги, по названию не угадываем.
+                $deal = $oldItems[$id]['cms_deal_id'] ?? null;
                 unset($oldItems[$id]);
                 return $deal;
             }

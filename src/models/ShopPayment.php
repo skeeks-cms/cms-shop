@@ -349,6 +349,26 @@ class ShopPayment extends \skeeks\cms\base\ActiveRecord
      * @param string $attribute
      * @return bool
      */
+    /**
+     * К платежу, разнесённому по старым правилам (связи без сумм — «весь платёж в
+     * каждый счёт»), новый счёт через форму или API не добавляется: старые связи
+     * засчитали бы платёж в новый счёт целиком ещё раз. Сначала суммы — «Разнести».
+     * Убрать счёт или сохранить прежний список можно.
+     *
+     * @param string $attribute
+     */
+    public function validateLegacyBillsAdded($attribute)
+    {
+        if ($this->isNewRecord || !PaymentAllocator::isReady() || !PaymentAllocator::isLegacyPayment($this)) {
+            return;
+        }
+        $old = array_map('intval', ShopBill2payment::find()->select('shop_bill_id')->andWhere(['shop_payment_id' => $this->id])->column());
+        $new = array_map('intval', ArrayHelper::getColumn((array)$this->bills, 'id'));
+        if (array_diff($new, $old)) {
+            $this->addError($attribute, 'Платёж разнесён по старым правилам (весь платёж в каждый счёт). Чтобы добавить счёт, укажите суммы в карточке платежа — «Разнесение по счетам».');
+        }
+    }
+
     public function isLinkAssigned($attribute)
     {
         $behavior = $this->getBehavior(RelationalBehavior::class);
@@ -456,6 +476,9 @@ class ShopPayment extends \skeeks\cms\base\ActiveRecord
             // пересоздал бы её строки при обычном сохранении.
             [['bills', 'deals'], 'validateLinkedRecords', 'skipOnEmpty' => false, 'when' => function (self $model, $attribute) {
                 return $model->isLinkAssigned($attribute);
+            }],
+            [['bills'], 'validateLegacyBillsAdded', 'skipOnEmpty' => false, 'when' => function (self $model) {
+                return $model->isLinkAssigned('bills');
             }],
 
             [['shop_store_id'], 'default', 'value' => null],

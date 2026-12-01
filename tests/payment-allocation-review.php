@@ -192,6 +192,124 @@ try {
     $o = $bill(100, ['sender_contractor_id' => $ca]);
     $op = $payment(100, [$o->id], ['sender_contractor_id' => $co]);
     check(PayerCheck::paymentPayer($op) === null && !ShopBill::find()->andWhere(['id' => $o->id])->andWhere(PayerCheck::mismatchCondition(ShopBill::tableName()))->exists(), 'наше юрлицо в платеже — не плательщик клиента, правило молчит');
+
+    echo "=== второе ревью\n";
+    echo "--- R2. старая онлайн-оплата (только shop_payment_id) не тратится второй раз\n";
+    $a = $bill(100);
+    $b = $bill(100);
+    $p = $payment(100);
+    $db->createCommand()->update('shop_bill', ['paid_at' => time(), 'shop_payment_id' => $p->id], ['id' => $a->id])->execute();
+    $p = ShopPayment::findOne($p->id);
+    $plan = $alloc->plan($p, [$b->id]);
+    check(($plan['bills'][$b->id] ?? 0) === 0.0, 'предложение не отдаёт деньги старой онлайн-оплаты другому счёту');
+    $alloc->auto($p, 'r2-auto-'.$p->id, [$b->id]);
+    $a->refresh(); $b->refresh(); $p->refresh();
+    check($a->paid_at && !$b->paid_at && round((float)$p->allocated_amount, 2) === 100.0 && la($a->id, $p->id) === 100.0, 'авторазноска: А остаётся оплаченным связью 100, Б — нет');
+    $alloc->manual(ShopPayment::findOne($p->id), [$b->id => 100], 'r2-move-'.$p->id);
+    $a->refresh(); $b->refresh();
+    check(!($a->paid_at && $b->paid_at) && $b->paid_at && !$a->shop_payment_id, 'ручной перенос: оплачен только Б, ссылка А снята');
+    $a2 = $bill(100);
+    $b2 = $bill(100);
+    $p2 = $payment(100);
+    $db->createCommand()->update('shop_bill', ['paid_at' => time(), 'shop_payment_id' => $p2->id], ['id' => $a2->id])->execute();
+    $f2 = ShopPayment::findOne($p2->id);
+    $f2->bills = [$b2->id];
+    $f2->save();
+    $a2->refresh(); $b2->refresh();
+    check($a2->paid_at && !$b2->paid_at && la($b2->id, $p2->id) === 0.0, 'форма: новый счёт к старой онлайн-оплате получает 0');
+
+    echo "--- R3. старый платёж без сумм: добавить счёт формой нельзя\n";
+    $a = $bill(100);
+    $b = $bill(100);
+    $p = $payment(100);
+    $db->createCommand()->insert('shop_bill2payment', ['shop_bill_id' => $a->id, 'shop_payment_id' => $p->id, 'created_at' => time()])->execute();
+    $db->createCommand()->update('shop_bill', ['paid_at' => time()], ['id' => $a->id])->execute();
+    $old = ShopPayment::findOne($p->id);
+    $old->bills = [$a->id, $b->id];
+    $saved = $old->save();
+    $b->refresh();
+    check(!$saved && $old->hasErrors('bills') && !$b->paid_at && !ShopBill2payment::find()->andWhere(['shop_bill_id' => $b->id])->exists(), 'добавление отклонено, Б не оплачен и не привязан');
+    $same = ShopPayment::findOne($p->id);
+    $same->bills = [$a->id];
+    check($same->save(), 'пересохранение прежнего списка проходит');
+
+    echo "--- R5. переход «оплачен», поставленный не службой, записан\n";
+    $g = $bill(100);
+    $gp = $payment(100);
+    $g->isNotifyUpdate = false;
+    $g->paid_at = time();
+    $g->shop_payment_id = $gp->id;
+    $g->save(false);
+    $cnt = (int)\skeeks\cms\shop\models\ShopPaymentAllocationOp::find()->andWhere(['action' => 'bill-paid', 'shop_bill_id' => $g->id])->count();
+    check($cnt === 1, 'шлюз ставит paid_at сам — переход bill-paid записан один раз');
+    $g = ShopBill::findOne($g->id);
+    $g->description = 'resave';
+    $g->save(false);
+    check((int)\skeeks\cms\shop\models\ShopPaymentAllocationOp::find()->andWhere(['action' => 'bill-paid', 'shop_bill_id' => $g->id])->count() === 1, 'пересохранение счёта второго перехода не даёт');
+
+    echo "--- R6. откат предпросмотра не отправляет «платёж разнесён»\n";
+    $allocated = [];
+    $handler = function ($e) use (&$allocated) { $allocated[] = $e->payment->id; };
+    Event::on(PaymentAllocator::class, PaymentAllocator::EVENT_ALLOCATED, $handler);
+    PaymentAllocator::flushPending();
+    $allocated = [];
+    $x = $bill(100);
+    $xp = $payment(100);
+    $inner = $db->beginTransaction();
+    $alloc->manual(ShopPayment::findOne($xp->id), [$x->id => 100], 'r6-'.$xp->id);
+    $inner->rollBack();
+    PaymentAllocator::flushPending();
+    check($allocated === [], 'операция откатилась — allocated не доставлен');
+    $alloc->manual(ShopPayment::findOne($xp->id), [$x->id => 100], 'r6b-'.$xp->id);
+    PaymentAllocator::flushPending();
+    check($allocated === [(int)$xp->id], 'без отката — allocated доставлен');
+    Event::off(PaymentAllocator::class, PaymentAllocator::EVENT_ALLOCATED, $handler);
+
+    echo "--- R7. уменьшение счёта освобождает излишек в аванс\n";
+    $a = $bill(100);
+    $p = $payment(100, [$a->id]);
+    $a = ShopBill::findOne($a->id);
+    $a->amount = 60;
+    $a->save(false);
+    $a->refresh(); $p->refresh();
+    check($a->paid_at && round((float)$a->paid_amount, 2) === 60.0 && la($a->id, $p->id) === 60.0 && $p->freeAmount === 40.0, 'счёт 60 оплачен, у платежа 40 свободны (аванс)');
+
+    echo "--- R8. оплачено за услугу совпадает с записанным в платежах\n";
+    $dealIds = [];
+    foreach (['R8-A', 'R8-B'] as $dn) {
+        $db->createCommand()->insert('cms_deal', ['created_at' => $now, 'start_at' => $now, 'cms_deal_type_id' => (int)$db->createCommand('SELECT id FROM cms_deal_type LIMIT 1')->queryScalar(),
+            'cms_company_id' => $company->id, 'name' => $dn, 'description' => '', 'amount' => 1, 'currency_code' => 'RUB', 'is_periodic' => 0, 'is_active' => 1, 'is_auto' => 0])->execute();
+        $dealIds[] = (int)$db->getLastInsertID();
+    }
+    $s = $bill(2);
+    foreach ($dealIds as $d) {
+        $db->createCommand()->insert('cms_deal2bill', ['cms_deal_id' => $d, 'shop_bill_id' => $s->id, 'created_at' => time()])->execute();
+    }
+    $payment(0.01, [$s->id]);
+    $payment(0.01, [$s->id]);
+    $ok = true;
+    foreach ($dealIds as $d) {
+        $recorded = round((float)$db->createCommand('SELECT SUM(dp.amount) FROM cms_deal2payment dp JOIN shop_bill2payment bp ON bp.shop_payment_id = dp.shop_payment_id WHERE dp.cms_deal_id = :d AND bp.shop_bill_id = :b', [':d' => $d, ':b' => $s->id])->queryScalar(), 2);
+        $card = $alloc->dealPaid(\skeeks\cms\models\CmsDeal::findOne($d))['RUB']['paid'] ?? 0;
+        $ok = $ok && $recorded === round((float)$card, 2);
+    }
+    check($ok, 'карточка услуги показывает ровно записанные доли');
+
+    echo "--- R9. услуга строки — по номеру строки\n";
+    if ($deals) {
+        $s = $bill(500);
+        $s->billItemsData = [['name' => 'Хостинг', 'quantity' => 1, 'price' => 500, 'cms_deal_id' => (int)$deals[0]]];
+        $s->saveBillItems();
+        $item = ShopBill::findOne($s->id)->billItems[0];
+        $s = ShopBill::findOne($s->id);
+        $s->billItemsData = $s->normalizeBillItemsData([['id' => $item->id, 'name' => 'Хостинг (переименовано)', 'quantity' => 1, 'price' => 500]]);
+        $s->saveBillItems();
+        check((int)ShopBill::findOne($s->id)->billItems[0]->cms_deal_id === (int)$deals[0], 'переименованная строка сохранила услугу по номеру');
+        $s = ShopBill::findOne($s->id);
+        $s->billItemsData = $s->normalizeBillItemsData([['id' => 999999999, 'name' => 'Хостинг (переименовано)', 'quantity' => 1, 'price' => 500]]);
+        $s->saveBillItems();
+        check(ShopBill::findOne($s->id)->billItems[0]->cms_deal_id === null, 'чужой номер строки — без услуги, по названию не угадываем');
+    }
 } catch (Throwable $e) {
     $tx->rollBack();
     echo "\n".$e->getMessage()."\n".$e->getFile().':'.$e->getLine()."\n";
