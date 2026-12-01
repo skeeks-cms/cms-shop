@@ -168,6 +168,7 @@ class ShopBill extends \skeeks\cms\base\ActiveRecord
         $this->on(self::EVENT_AFTER_UPDATE, [$this, "saveBillItems"]);
         $this->on(self::EVENT_AFTER_INSERT, [$this, "_allocateGatewayPayment"]);
         $this->on(self::EVENT_AFTER_UPDATE, [$this, "_allocateGatewayPayment"]);
+        $this->on(self::EVENT_AFTER_UPDATE, [$this, "_recalcPaymentAfterAmountChange"]);
         parent::init();
 
         /*$this->on(self::EVENT_AFTER_INSERT, [$this, '_notifyCreate']);
@@ -189,7 +190,7 @@ class ShopBill extends \skeeks\cms\base\ActiveRecord
      */
     public function _allocateGatewayPayment(AfterSaveEvent $event)
     {
-        if (!$this->shop_payment_id || !array_key_exists('shop_payment_id', $event->changedAttributes)) {
+        if (!$this->shop_payment_id || !array_key_exists('shop_payment_id', $event->changedAttributes) || !PaymentAllocator::isReady()) {
             return;
         }
 
@@ -204,13 +205,45 @@ class ShopBill extends \skeeks\cms\base\ActiveRecord
     }
 
     /**
+     * Сумма счёта изменилась: пересчитать «оплачен», оплату и доли услуг (П4б).
+     *
+     * @param AfterSaveEvent $event
+     */
+    public function _recalcPaymentAfterAmountChange(AfterSaveEvent $event)
+    {
+        if (!array_key_exists('amount', $event->changedAttributes) || !PaymentAllocator::isReady()) {
+            return;
+        }
+        if (round((float)$event->changedAttributes['amount'], 4) == round((float)$this->amount, 4)) {
+            return;
+        }
+        (new PaymentAllocator())->afterBillAmountChanged($this);
+    }
+
+    /**
+     * Валюту счёта, по которому уже есть разнесённые суммы, менять нельзя:
+     * оплата посчитана в прежней валюте.
+     *
+     * @param string $attribute
+     */
+    public function validateCurrencyLocked($attribute)
+    {
+        if ($this->isNewRecord || !$this->isAttributeChanged('currency_code') || !PaymentAllocator::isReady()) {
+            return;
+        }
+        if (ShopBill2payment::find()->andWhere(['shop_bill_id' => $this->id])->exists()) {
+            $this->addError($attribute, 'По счёту уже есть платежи — валюту менять нельзя. Сначала отвяжите платежи.');
+        }
+    }
+
+    /**
      * Оплачено по счёту: суммы разноски, старые связи — всем платежом, как раньше.
      *
      * @return float
      */
     public function getPaidTotal()
     {
-        if ($this->paid_amount !== null) {
+        if ($this->hasAttribute('paid_amount') && $this->paid_amount !== null) {
             return round((float)$this->paid_amount, 2);
         }
 
@@ -363,6 +396,7 @@ class ShopBill extends \skeeks\cms\base\ActiveRecord
             [['reason_closed', 'description'], 'string'],
             [['external_data'], 'safe'],
             [['amount', 'discount_amount'], 'number'],
+            [['currency_code'], 'validateCurrencyLocked'],
             [['discount_value'], 'string', 'max' => 32],
             [['discount_name'], 'string', 'max' => 255],
             [
@@ -597,13 +631,36 @@ class ShopBill extends \skeeks\cms\base\ActiveRecord
             return;
         }
 
-        // Услуга строки сохраняется, если форма её не передаёт.
-        $oldDeals = ShopBillItem::find()
-            ->select(['cms_deal_id', 'id'])
+        // Услуга строки (П4б) сохраняется, если форма её не передаёт: форма счёта не
+        // присылает ни id строки, ни услугу. Совпадение — по id, иначе по товару и
+        // названию, иначе по названию; каждая прежняя строка используется один раз.
+        $hasDeals = (new ShopBillItem())->hasAttribute('cms_deal_id');
+        $oldItems = $hasDeals ? ShopBillItem::find()
+            ->select(['id', 'cms_deal_id', 'shop_product_id', 'name'])
             ->andWhere(['shop_bill_id' => $this->id])
             ->andWhere(['not', ['cms_deal_id' => null]])
             ->indexBy('id')
-            ->column();
+            ->asArray()
+            ->all() : [];
+        $takeOldDeal = function ($row) use (&$oldItems) {
+            $id = (int)ArrayHelper::getValue($row, 'id');
+            if ($id && isset($oldItems[$id])) {
+                $deal = $oldItems[$id]['cms_deal_id'];
+                unset($oldItems[$id]);
+                return $deal;
+            }
+            $name = trim((string)ArrayHelper::getValue($row, 'name'));
+            $product = (int)ArrayHelper::getValue($row, 'shop_product_id');
+            foreach ([true, false] as $byProduct) {
+                foreach ($oldItems as $oldId => $old) {
+                    if (trim((string)$old['name']) === $name && (!$byProduct || ($product && (int)$old['shop_product_id'] === $product))) {
+                        unset($oldItems[$oldId]);
+                        return $old['cms_deal_id'];
+                    }
+                }
+            }
+            return null;
+        };
 
         ShopBillItem::deleteAll(['shop_bill_id' => $this->id]);
 
@@ -621,7 +678,10 @@ class ShopBill extends \skeeks\cms\base\ActiveRecord
             $item->discount_name = ArrayHelper::getValue($row, 'discount_name');
             $item->currency_code = ArrayHelper::getValue($row, 'currency_code', $this->currency_code);
             $item->vat_name = ArrayHelper::getValue($row, 'vat_name');
-            $item->cms_deal_id = ArrayHelper::getValue($row, 'cms_deal_id') ?: ($oldDeals[(int)ArrayHelper::getValue($row, 'id')] ?? null);
+            if ($hasDeals) {
+                $deal = $takeOldDeal($row);
+                $item->cms_deal_id = ArrayHelper::getValue($row, 'cms_deal_id') ?: $deal;
+            }
             $item->sort = ($index + 1) * 100;
 
             if (!$item->save()) {

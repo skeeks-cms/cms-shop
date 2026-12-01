@@ -206,8 +206,13 @@ $hasDescription = trim((string)$model->description) !== '';
                         <div class="" style="color: red; font-weight: bold;">Счет не оплачен и отменен <?= \Yii::$app->formatter->asDatetime($model->closed_at); ?></div>
                     <? elseif ($model->paid_at) : ?>
                         <div class="" style="color: green; font-weight: bold;">Счет оплачен <?= \Yii::$app->formatter->asDate($model->paid_at); ?></div>
-                    <? else: ?>
-                        
+                    <? elseif ($model->isPartiallyPaid) : ?>
+                        <div class="" style="font-weight: bold; margin-top: 10px;">
+                            Сумма счёта: <?= \Yii::$app->formatter->asDecimal((float)$model->amount, 2); ?> <?= \yii\helpers\Html::encode($model->currency_code); ?>.
+                            Уже оплачено: <?= \Yii::$app->formatter->asDecimal($model->paidTotal, 2); ?> <?= \yii\helpers\Html::encode($model->currency_code); ?>.
+                            <span style="color: #c0392b;">Осталось оплатить: <?= \Yii::$app->formatter->asDecimal($model->remainingAmount, 2); ?> <?= \yii\helpers\Html::encode($model->currency_code); ?></span> —
+                            переводите только эту сумму.
+                        </div>
                     <? endif; ?>
 
                 <? endif; ?>

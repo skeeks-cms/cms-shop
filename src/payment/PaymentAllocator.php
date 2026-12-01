@@ -68,6 +68,86 @@ class PaymentAllocator
     private $_events = [];
 
     /**
+     * @var int глубина транзакций разноски: чтения связей в них блокирующие
+     */
+    private static $_lockingReads = 0;
+
+    /**
+     * @var bool|null схема с суммами разноски применена
+     */
+    private static $_ready;
+
+    /**
+     * Миграция П4б применена. До неё код работает по старым правилам (весь
+     * платёж в каждый счёт), не обращаясь к новым колонкам.
+     *
+     * @return bool
+     */
+    public static function isReady()
+    {
+        if (static::$_ready === null) {
+            $schema = ShopBill2payment::getDb()->getTableSchema(ShopBill2payment::tableName());
+            static::$_ready = $schema && isset($schema->columns['amount']);
+        }
+
+        return static::$_ready;
+    }
+
+    /**
+     * Направление денег счёта: счёт клиенту оплачивается поступлением, счёт, где
+     * плательщик — наш контрагент (счёт поставщика), — списанием.
+     *
+     * @param ShopBill    $bill
+     * @param ShopPayment $payment
+     * @return bool
+     */
+    public static function isDirectionAllowed(ShopBill $bill, ShopPayment $payment)
+    {
+        $ours = $bill->sender_contractor_id && $bill->senderContractor && $bill->senderContractor->is_our;
+
+        return (bool)$payment->is_debit !== (bool)$ours;
+    }
+
+    /**
+     * Разделить сумму по весам целыми копейками: остаток копеек — по наибольшим
+     * дробным частям, сумма частей равна сумме.
+     *
+     * @param float $amount
+     * @param array $weights key => вес
+     * @return float[] key => часть
+     */
+    public static function splitKopecks($amount, array $weights)
+    {
+        $kopecks = (int)round(static::money($amount) * 100);
+        $total = array_sum($weights);
+        if (!$weights || $total <= 0 || $kopecks <= 0) {
+            return array_fill_keys(array_keys($weights), 0.0);
+        }
+        $parts = [];
+        $fractions = [];
+        $given = 0;
+        foreach ($weights as $key => $weight) {
+            $exact = $kopecks * $weight / $total;
+            $parts[$key] = (int)floor($exact);
+            $fractions[$key] = $exact - $parts[$key];
+            $given += $parts[$key];
+        }
+        arsort($fractions);
+        foreach (array_keys($fractions) as $key) {
+            if ($given >= $kopecks) {
+                break;
+            }
+            $parts[$key]++;
+            $given++;
+        }
+        foreach ($parts as $key => $part) {
+            $parts[$key] = $part / 100;
+        }
+
+        return $parts;
+    }
+
+    /**
      * @param mixed $value
      * @return float сумма в копейках
      */
@@ -104,6 +184,9 @@ class PaymentAllocator
      */
     public static function isLegacyPayment(ShopPayment $payment)
     {
+        if (!static::isReady()) {
+            return true;
+        }
         if ($payment->allocated_amount !== null) {
             return false;
         }
@@ -121,7 +204,7 @@ class PaymentAllocator
      */
     public static function freeAmount(ShopPayment $payment)
     {
-        if ($payment->allocated_amount === null) {
+        if (!$payment->hasAttribute('allocated_amount') || $payment->allocated_amount === null) {
             return null;
         }
 
@@ -174,19 +257,27 @@ class PaymentAllocator
      */
     public static function billRows(ShopBill $bill)
     {
-        $rows = (new Query())
+        $ready = static::isReady();
+        $query = (new Query())
             ->select([
                 'payment_id'     => 'bp.shop_payment_id',
-                'amount'         => 'bp.amount',
-                'source'         => 'bp.source',
+                'amount'         => $ready ? 'bp.amount' : new Expression('NULL'),
+                'source'         => $ready ? 'bp.source' : new Expression('NULL'),
                 'payment_amount' => 'p.amount',
                 'paid_at'        => new Expression('COALESCE(p.operation_at, p.created_at)'),
             ])
             ->from(['bp' => ShopBill2payment::tableName()])
             ->innerJoin(['p' => ShopPayment::tableName()], 'p.id = bp.shop_payment_id')
-            ->andWhere(['bp.shop_bill_id' => $bill->id])
-            ->orderBy(['p.created_at' => SORT_ASC, 'p.id' => SORT_ASC])
-            ->all(ShopBill::getDb());
+            ->andWhere(['bp.shop_bill_id' => (int)$bill->id])
+            ->orderBy(['p.created_at' => SORT_ASC, 'p.id' => SORT_ASC]);
+        $db = ShopBill::getDb();
+        $sql = $query->createCommand($db)->getRawSql();
+        // Внутри операции разноски — блокирующее чтение: при REPEATABLE READ обычное
+        // чтение после ожидания блокировки видело бы старый снимок связей счёта.
+        if (static::$_lockingReads > 0) {
+            $sql .= ' LOCK IN SHARE MODE';
+        }
+        $rows = $db->createCommand($sql)->queryAll();
 
         $result = [];
         foreach ($rows as $row) {
@@ -276,6 +367,18 @@ class PaymentAllocator
      */
     public function afterPaymentSaved(ShopPayment $payment, array $snapshot, $oldBillIds)
     {
+        if (!static::isReady()) {
+            // Код обновлён раньше миграции: старые правила, новых колонок не трогаем.
+            $this->transaction(function () use ($payment, $oldBillIds) {
+                $current = array_map('intval', ShopBill2payment::find()->select('shop_bill_id')->andWhere(['shop_payment_id' => $payment->id])->column());
+                $removed = $oldBillIds === null ? [] : array_diff(array_map('intval', $oldBillIds), $current);
+                foreach (ShopBill::find()->andWhere(['id' => array_merge($current, $removed) ?: [0]])->all() as $bill) {
+                    $this->recalcBill($bill, in_array((int)$bill->id, $removed, true) ? $payment->id : null);
+                }
+            });
+            return;
+        }
+
         $this->transaction(function () use ($payment, $snapshot, $oldBillIds) {
             $links = ShopBill2payment::find()->andWhere(['shop_payment_id' => $payment->id])->indexBy('shop_bill_id')->all();
 
@@ -320,6 +423,23 @@ class PaymentAllocator
     }
 
     /**
+     * Изменилась сумма счёта: пересчитать «оплачен», оплату и доли услуг.
+     *
+     * @param ShopBill $bill
+     */
+    public function afterBillAmountChanged(ShopBill $bill)
+    {
+        $this->transaction(function () use ($bill) {
+            $this->lock(ShopBill::tableName(), [$bill->id]);
+            $this->recalcBill(ShopBill::findOne($bill->id));
+            $paymentIds = ShopBill2payment::find()->select('shop_payment_id')->andWhere(['shop_bill_id' => $bill->id])->andWhere(['not', ['amount' => null]])->column();
+            foreach (ShopPayment::find()->andWhere(['id' => $paymentIds ?: [0]])->all() as $payment) {
+                $this->recalcPaymentDeals($payment);
+            }
+        });
+    }
+
+    /**
      * Платёж удалён: пересчитать его бывшие счета.
      *
      * @param int[] $billIds
@@ -346,8 +466,21 @@ class PaymentAllocator
     {
         $bills = $this->candidateBills($payment, $billIds);
         $available = static::money($payment->amount);
+        if ($billIds !== null) {
+            // Разноска только по выбранным счетам: деньги, уже отнесённые на другие
+            // счета этого платежа, остаются там и тратиться второй раз не могут.
+            foreach ($this->currentMap($payment) as $otherBillId => $otherAmount) {
+                if (!in_array((int)$otherBillId, array_map('intval', $billIds), true)) {
+                    $available = static::money($available - $otherAmount);
+                }
+            }
+            $available = max(0.0, $available);
+        }
         $result = [];
         foreach ($bills as $bill) {
+            if (!static::isDirectionAllowed($bill, $payment)) {
+                continue;
+            }
             $give = min(static::billRemaining($bill, $payment->id), $available);
             $give = max(0.0, static::money($give));
             $result[(int)$bill->id] = $give;
@@ -446,7 +579,15 @@ class PaymentAllocator
             $this->lock(ShopBill::tableName(), [$bill->id]);
             $need = static::billRemaining($bill);
             $used = [];
-            foreach ($this->advancePaymentsQuery($bill->cms_company_id, $bill->cms_user_id, $bill->currency_code)->all() as $payment) {
+            $payments = $this->advancePaymentsQuery($bill->cms_company_id, $bill->cms_company_id ? null : $bill->cms_user_id, $bill->currency_code);
+            // Сотрудник зачитывает только видимые ему платежи.
+            if (isset(\Yii::$app->user) && !\Yii::$app->user->isGuest) {
+                $payments->forManager();
+            }
+            foreach ($payments->all() as $payment) {
+                if (!static::isDirectionAllowed($bill, $payment)) {
+                    continue;
+                }
                 if ($need <= 0) {
                     break;
                 }
@@ -584,7 +725,7 @@ class PaymentAllocator
             $billAmount = static::money($bill->amount);
             if ($billAmount > 0) {
                 $paidBill = $bill->paid_at ? $billAmount : min($billAmount, static::billPaidAmount($bill));
-                $paid = static::money($share * $paidBill / $billAmount);
+                $paid = static::splitKopecks($paidBill, $shares)[(int)$deal->id] ?? 0;
             } else {
                 $paid = 0;
             }
@@ -609,6 +750,14 @@ class PaymentAllocator
     public function recalcBill(ShopBill $bill, $unlinkedPaymentId = null)
     {
         $bill->refresh();
+        // Платёж шлюза явно отвязали (перенос суммы, отвязка в форме, удаление): ссылка
+        // shop_payment_id не должна вернуть его в оплату счёта неявной строкой.
+        if ($unlinkedPaymentId && (int)$bill->shop_payment_id === (int)$unlinkedPaymentId
+            && !ShopBill2payment::find()->andWhere(['shop_bill_id' => $bill->id, 'shop_payment_id' => $unlinkedPaymentId])->exists()
+        ) {
+            $bill->shop_payment_id = null;
+            $bill->updateAttributes(['shop_payment_id']);
+        }
         $rows = static::billRows($bill);
         $hasAmounts = false;
         $paid = 0;
@@ -628,7 +777,7 @@ class PaymentAllocator
 
         $attributes = [];
         $newPaidAmount = $hasAmounts ? $paid : null;
-        if ($bill->paid_amount === null ? $newPaidAmount !== null : ($newPaidAmount === null || static::money($bill->paid_amount) != $newPaidAmount)) {
+        if (static::isReady() && ($bill->paid_amount === null ? $newPaidAmount !== null : ($newPaidAmount === null || static::money($bill->paid_amount) != $newPaidAmount))) {
             $bill->paid_amount = $newPaidAmount;
             $attributes[] = 'paid_amount';
         }
@@ -664,10 +813,23 @@ class PaymentAllocator
         }
 
         if ($event) {
+            // Переход записывается в журнал той же транзакцией: событие уходит, только
+            // если запись пережила фиксацию (откат точки сохранения её уберёт). Ключ —
+            // свой у каждого перехода: повторная оплата после снятия «оплачен» — новый.
+            $eventKey = ($event == static::EVENT_BILL_PAID ? 'bill-paid:' : 'bill-unpaid:').$bill->id.':'.\Yii::$app->security->generateRandomString(16);
+            if (static::isReady()) {
+                $op = new ShopPaymentAllocationOp([
+                    'event_key'    => $eventKey,
+                    'action'       => $event == static::EVENT_BILL_PAID ? 'bill-paid' : 'bill-unpaid',
+                    'shop_bill_id' => $bill->id,
+                    'result'       => Json::encode(['paid_at' => $bill->paid_at ? (int)$bill->paid_at : null]),
+                ]);
+                $op->save(false);
+            }
             $this->_events[] = new AllocationEvent([
                 'name'     => $event,
                 'bill'     => $bill,
-                'eventKey' => ($event == static::EVENT_BILL_PAID ? 'bill-paid:' : 'bill-unpaid:').$bill->id.':'.(int)($bill->paid_at ?: time()),
+                'eventKey' => $eventKey,
             ]);
         }
     }
@@ -702,12 +864,12 @@ class PaymentAllocator
         $byDeal = [];
         foreach (ShopBill2payment::find()->andWhere(['shop_payment_id' => $payment->id])->andWhere(['not', ['amount' => null]])->with('bill')->all() as $link) {
             $bill = $link->bill;
-            $billAmount = static::money($bill->amount);
-            if ($billAmount <= 0) {
+            if (static::money($bill->amount) <= 0) {
                 continue;
             }
-            foreach (static::dealShares($bill) as $dealId => $share) {
-                $byDeal[$dealId] = ($byDeal[$dealId] ?? 0) + $share * (float)$link->amount / $billAmount;
+            // Целыми копейками: сумма по услугам равна сумме связи.
+            foreach (static::splitKopecks($link->amount, static::dealShares($bill)) as $dealId => $part) {
+                $byDeal[$dealId] = static::money(($byDeal[$dealId] ?? 0) + $part);
             }
         }
 
@@ -744,15 +906,24 @@ class PaymentAllocator
     {
         $this->lock(ShopPayment::tableName(), [$payment->id]);
         $payment->refresh();
-        if ($amounts) {
-            $this->lock(ShopBill::tableName(), array_keys($amounts));
-        }
+        $links = ShopBill2payment::find()->andWhere(['shop_payment_id' => $payment->id])->indexBy('shop_bill_id')->all();
+        // Блокируем все затронутые счета (новые суммы и снимаемые связи) в одном порядке.
+        $touchedBillIds = array_unique(array_merge(array_map('intval', array_keys($amounts)), $replace ? array_map('intval', array_keys($links)) : []));
+        sort($touchedBillIds);
+        $this->lock(ShopBill::tableName(), $touchedBillIds);
 
         $currency = $this->currency($payment);
-        $links = ShopBill2payment::find()->andWhere(['shop_payment_id' => $payment->id])->indexBy('shop_bill_id')->all();
         $bills = ShopBill::find()->andWhere(['id' => array_keys($amounts) ?: [0]])->indexBy('id')->all();
-        $payer = PaymentBillSuggestion::payerCondition($payment, ShopBill::tableName());
-        $allowed = $payer ? ShopBill::find()->forManager()->select(ShopBill::tableName().'.id')->andWhere($payer)->andWhere([ShopBill::tableName().'.id' => array_keys($amounts) ?: [0]])->column() : [];
+        $table = ShopBill::tableName();
+        $payer = PaymentBillSuggestion::payerCondition($payment, $table);
+        $allowed = $payer ? ShopBill::find()->forManager()->select($table.'.id')->andWhere($payer)->andWhere([$table.'.id' => array_keys($amounts) ?: [0]])->column() : [];
+        // Сотрудник меняет только видимые ему счета — и новые, и уже привязанные, и снимаемые.
+        if ($checkPayer && isset(\Yii::$app->user) && !\Yii::$app->user->isGuest && $touchedBillIds) {
+            $visible = array_map('intval', ShopBill::find()->forManager()->select($table.'.id')->andWhere([$table.'.id' => $touchedBillIds])->column());
+            if ($hidden = array_diff($touchedBillIds, $visible)) {
+                throw new Exception('Платёж связан со счётом, который вам недоступен (№'.implode(', №', $hidden).'). Разнести его может сотрудник с доступом к этому счёту.');
+            }
+        }
 
         $total = 0;
         foreach ($amounts as $billId => $amount) {
@@ -762,6 +933,11 @@ class PaymentAllocator
             }
             if ($checkPayer && !isset($links[$billId]) && !in_array($billId, $allowed)) {
                 throw new Exception('Счёт №'.$billId.' другого плательщика или недоступен.');
+            }
+            if (!static::isDirectionAllowed($bill, $payment)) {
+                throw new Exception($payment->is_debit
+                    ? 'Счёт №'.$billId.' — счёт поставщика: его оплачивает списание, а не поступление.'
+                    : 'Платёж — списание: им нельзя оплатить счёт клиента №'.$billId.'.');
             }
             if ((string)$bill->currency_code !== $currency) {
                 throw new Exception('Счёт №'.$billId.' в валюте '.$bill->currency_code.', платёж — в '.$currency.'. Разносить можно только в одной валюте.');
@@ -808,6 +984,10 @@ class PaymentAllocator
 
         // Связи без суммы остаются только у счетов вне $amounts при частичной записи.
         $allocated = (float)ShopBill2payment::find()->andWhere(['shop_payment_id' => $payment->id])->sum('COALESCE(amount, 0)');
+        // Итог по всем связям платежа (и не затронутым этой записью) не больше платежа.
+        if (static::money($allocated) > static::money($payment->amount) + static::EPSILON) {
+            throw new Exception('Разнесено бы '.\Yii::$app->formatter->asDecimal($allocated, 2).' — больше суммы платежа '.\Yii::$app->formatter->asDecimal($payment->amount, 2).'. Уменьшите суммы по другим счетам этого платежа.');
+        }
         $payment->allocated_amount = static::money($allocated);
         $payment->updateAttributes(['allocated_amount']);
 
@@ -842,7 +1022,10 @@ class PaymentAllocator
     protected function fill(ShopPayment $payment, array $links, $source)
     {
         $this->lock(ShopPayment::tableName(), [$payment->id]);
-        $bills = ShopBill::find()->andWhere(['id' => array_keys($links) ?: [0]])->orderBy(['created_at' => SORT_ASC, 'id' => SORT_ASC])->all();
+        $billIds = array_map('intval', array_keys($links));
+        sort($billIds);
+        $this->lock(ShopBill::tableName(), $billIds);
+        $bills = ShopBill::find()->andWhere(['id' => $billIds ?: [0]])->orderBy(['created_at' => SORT_ASC, 'id' => SORT_ASC])->all();
 
         $known = 0;
         foreach ($links as $link) {
@@ -868,7 +1051,9 @@ class PaymentAllocator
             if ($link->amount !== null) {
                 continue;
             }
-            $give = ((string)$bill->currency_code === $this->currency($payment)) ? min(static::billRemaining($bill, $payment->id), max(0.0, $available)) : 0;
+            // Другая валюта или не то направление денег (списание на счёт клиента) — 0.
+            $give = ((string)$bill->currency_code === $this->currency($payment) && static::isDirectionAllowed($bill, $payment))
+                ? min(static::billRemaining($bill, $payment->id), max(0.0, $available)) : 0;
             $give = static::money($give);
             ShopBill2payment::updateAll(['amount' => $give, 'source' => $link->source ?: $source], ['id' => $link->id]);
             $link->amount = $give;
@@ -951,6 +1136,7 @@ class PaymentAllocator
     {
         $db = ShopPayment::getDb();
         $transaction = $db->beginTransaction();
+        static::$_lockingReads++;
         try {
             $result = $callback();
             $transaction->commit();
@@ -958,6 +1144,8 @@ class PaymentAllocator
             $transaction->rollBack();
             $this->_events = [];
             throw $e;
+        } finally {
+            static::$_lockingReads--;
         }
 
         $events = $this->_events;
@@ -1012,6 +1200,16 @@ class PaymentAllocator
     protected static function dispatch(array $events)
     {
         foreach ($events as $event) {
+            // Операция могла быть отменена откатом точки сохранения внутри внешней
+            // транзакции: доставляем только переходы, чья запись в журнале сохранилась.
+            if (in_array($event->name, [static::EVENT_BILL_PAID, static::EVENT_BILL_UNPAID], true) && static::isReady()
+                && !ShopPaymentAllocationOp::find()->andWhere(['event_key' => $event->eventKey])->exists()
+            ) {
+                continue;
+            }
+            if ($event->name === static::EVENT_ALLOCATED && $event->payment && !ShopPayment::find()->andWhere(['id' => $event->payment->id])->exists()) {
+                continue;
+            }
             Event::trigger(static::class, $event->name, $event);
         }
     }

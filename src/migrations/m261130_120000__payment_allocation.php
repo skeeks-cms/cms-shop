@@ -56,6 +56,17 @@ class m261130_120000__payment_allocation extends Migration
 
     public function safeDown()
     {
+        // После первой разноски суммами откат превратил бы каждую связь платежа во
+        // «весь платёж в этот счёт» (старые правила) — платёж 100 ₽ на счета 60 и 40
+        // закрыл бы оба полностью. Такой откат не делаем: схема не меняется.
+        $allocated = (int)(new \yii\db\Query())
+            ->from('{{%shop_bill2payment}}')
+            ->where(['not', ['amount' => null]])
+            ->count('*', $this->db);
+        if ($allocated) {
+            throw new \yii\base\Exception('Откат невозможен: у '.$allocated.' связей счёт↔платёж уже есть суммы разноски, по старым правилам они стали бы «весь платёж в каждый счёт». Схема не изменена.');
+        }
+
         $this->dropTable('{{%shop_payment_allocation_op}}');
         if ($this->db->getTableSchema('{{%shop_bill_item}}', true)->foreignKeys['shop_bill_item__cms_deal_id'] ?? null) {
             $this->dropForeignKey('shop_bill_item__cms_deal_id', '{{%shop_bill_item}}');

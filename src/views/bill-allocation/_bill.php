@@ -19,7 +19,7 @@ use skeeks\cms\shop\payment\PaymentAllocator;
 $payerAction = $payerAction ?? null;
 use yii\helpers\Html;
 
-if (!AllocationCardBlocks::canSeeMoney($bill->cms_company_id, $bill->cms_user_id)) {
+if (!PaymentAllocator::isReady() || !AllocationCardBlocks::canSeeMoney($bill->cms_company_id, $bill->cms_user_id)) {
     return;
 }
 

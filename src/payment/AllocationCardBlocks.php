@@ -89,7 +89,7 @@ class AllocationCardBlocks
      */
     public static function clientBlock($companyId, $userId)
     {
-        if (!static::canSeeMoney($companyId, $userId)) {
+        if (!PaymentAllocator::isReady() || !static::canSeeMoney($companyId, $userId)) {
             return '';
         }
 
@@ -119,7 +119,7 @@ class AllocationCardBlocks
      */
     public static function dealBlock(CmsDeal $deal)
     {
-        if (!static::canSeeMoney($deal->cms_company_id, $deal->cms_user_id)) {
+        if (!PaymentAllocator::isReady() || !static::canSeeMoney($deal->cms_company_id, $deal->cms_user_id)) {
             return '';
         }
 

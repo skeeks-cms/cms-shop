@@ -160,6 +160,10 @@ class ShopPayment extends \skeeks\cms\base\ActiveRecord
 
     public function _beforeUpdate()
     {
+        if (!PaymentAllocator::isReady()) {
+            $this->_allocationSnapshot = [];
+            return;
+        }
         $this->_allocationSnapshot = ShopBill2payment::find()
             ->select(['shop_bill_id', 'amount', 'source', 'created_by', 'created_at', 'updated_by', 'updated_at'])
             ->andWhere(['shop_payment_id' => $this->id])
@@ -202,6 +206,27 @@ class ShopPayment extends \skeeks\cms\base\ActiveRecord
     {
         (new PaymentAllocator())->afterPaymentDeleted($this->_deletingBillIds, $this->id);
         $this->_deletingBillIds = [];
+    }
+
+    /**
+     * Валюту и направление платежа, уже разнесённого суммами по счетам, менять
+     * нельзя: оплата счетов посчитана по прежним (П4б). Сначала отвязать счета.
+     *
+     * @param string $attribute
+     */
+    public function validateAllocationLocked($attribute)
+    {
+        if ($this->isNewRecord || !$this->isAttributeChanged($attribute) || !PaymentAllocator::isReady()) {
+            return;
+        }
+        if ((string)$this->getOldAttribute($attribute) === (string)$this->{$attribute}) {
+            return;
+        }
+        if (ShopBill2payment::find()->andWhere(['shop_payment_id' => $this->id])->andWhere(['>', 'amount', 0])->exists()) {
+            $this->addError($attribute, $attribute === 'currency_code'
+                ? 'Платёж уже разнесён по счетам — валюту менять нельзя. Сначала отвяжите счета.'
+                : 'Платёж уже разнесён по счетам — направление менять нельзя. Сначала отвяжите счета.');
+        }
     }
 
     /**
@@ -418,6 +443,7 @@ class ShopPayment extends \skeeks\cms\base\ActiveRecord
                 'integer',
             ],
             [['cms_company_id'], 'default', 'value' => null],
+            [['currency_code', 'is_debit'], 'validateAllocationLocked'],
 
             [['shop_store_payment_type'], 'string'],
             //[['shop_order_id'], 'required'],

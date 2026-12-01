@@ -15,6 +15,9 @@ use skeeks\cms\shop\payment\PaymentAllocator;
 use skeeks\cms\shop\payment\PayerCheck;
 use yii\helpers\Html;
 
+if (!PaymentAllocator::isReady()) {
+    return;
+}
 $allocator = new PaymentAllocator();
 $canEdit = $allocateAction && $allocateAction->isAllow;
 $isLegacy = PaymentAllocator::isLegacyPayment($model);

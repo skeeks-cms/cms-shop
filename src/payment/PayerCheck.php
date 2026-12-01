@@ -58,7 +58,8 @@ class PayerCheck
         }
         $contractor = $payment->senderContractor;
 
-        return $contractor && !static::isIntermediary($contractor) ? $contractor : null;
+        // Наше юрлицо плательщиком клиента не бывает: это ошибка в выписке.
+        return $contractor && !static::isIntermediary($contractor) && !$contractor->is_our ? $contractor : null;
     }
 
     /**
@@ -124,7 +125,14 @@ class PayerCheck
     public static function billMismatches(ShopBill $bill)
     {
         $result = [];
-        foreach ($bill->payments as $payment) {
+        $payments = $bill->payments;
+        // Старая онлайн-оплата без строки связи — только ссылка shop_payment_id.
+        if ($bill->shop_payment_id && !in_array((int)$bill->shop_payment_id, array_map('intval', array_column($payments, 'id')), true)
+            && ($gateway = ShopPayment::findOne($bill->shop_payment_id))
+        ) {
+            $payments[] = $gateway;
+        }
+        foreach ($payments as $payment) {
             if ($m = static::mismatch($bill, $payment)) {
                 $result[(int)$m['payer']->id] = $m;
             }
@@ -141,13 +149,17 @@ class PayerCheck
      */
     public static function mismatchCondition($billTable)
     {
-        $sub = ShopBill2payment::find()->alias('pm_bp')
+        // Фактические платежи счёта: строки связи и старая онлайн-оплата по shop_payment_id.
+        $sub = ShopPayment::find()->alias('pm_p')
             ->select(new Expression('1'))
-            ->innerJoin(['pm_p' => ShopPayment::tableName()], 'pm_p.id = pm_bp.shop_payment_id')
             ->innerJoin(['pm_c' => CmsContractor::tableName()], 'pm_c.id = pm_p.sender_contractor_id')
-            ->andWhere(new Expression('pm_bp.shop_bill_id = '.$billTable.'.id'))
+            ->andWhere(['or',
+                new Expression('pm_p.id = '.$billTable.'.shop_payment_id'),
+                new Expression('EXISTS (SELECT 1 FROM '.ShopBill2payment::tableName().' pm_bp WHERE pm_bp.shop_payment_id = pm_p.id AND pm_bp.shop_bill_id = '.$billTable.'.id)'),
+            ])
             ->andWhere(['pm_p.is_debit' => 1])
             ->andWhere(['not like', 'pm_c.name', '//'])
+            ->andWhere(['pm_c.is_our' => 0])
             ->andWhere(new Expression('('.$billTable.'.sender_contractor_id IS NULL OR '.$billTable.'.sender_contractor_id <> pm_p.sender_contractor_id)'));
 
         return ['exists', $sub];
@@ -251,12 +263,15 @@ class PayerCheck
                 $tx->commit();
                 return ['repeated' => true] + ($done->result ? Json::decode($done->result) : []);
             }
+            // Блокировка счёта: смена плательщика и создание документа по нему не идут одновременно.
+            $db->createCommand('SELECT id FROM '.$db->quoteTableName(ShopBill::tableName()).' WHERE id = :id FOR UPDATE', [':id' => (int)$bill->id])->execute();
             $bill = ShopBill::findOne($bill->id);
             $payer = static::paymentPayer($payment);
             if (!$payer) {
                 throw new Exception('Плательщик платежа не распознан.');
             }
-            if (!ShopBill2payment::find()->andWhere(['shop_bill_id' => $bill->id, 'shop_payment_id' => $payment->id])->exists()) {
+            if ((int)$bill->shop_payment_id !== (int)$payment->id
+                && !ShopBill2payment::find()->andWhere(['shop_bill_id' => $bill->id, 'shop_payment_id' => $payment->id])->exists()) {
                 throw new Exception('Платёж не привязан к этому счёту.');
             }
             if (static::hasDocuments($bill)) {

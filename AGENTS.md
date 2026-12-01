@@ -223,6 +223,12 @@ references/payment-allocation.md; здесь — устройство кода �
   карточка счёта — блок в bill-allocation/_bill.php (действие set-payer ядра),
   подсказка — предупреждение; новый счёт компании без плательщика получает
   последнего платившего (ShopBill::ensureSnapshotData). Тест tests/payer-check.php.
+- Инварианты независимого ревью (одна копейка — один счёт, явная отвязка снимает
+  shop_payment_id, направление денег, пересчёт при изменении суммы счёта, запрет
+  смены валюты разнесённого, блокирующие чтения, права на все затронутые счета,
+  доли целыми копейками, работа до миграции через PaymentAllocator::isReady(),
+  safeDown с отказом после первой разноски) — умение, payment-allocation.md;
+  тест tests/payment-allocation-review.php.
 Тест tests/payment-allocation.php (PAYMENT_ALLOCATION_TEST=local, в транзакции
 с откатом; TEST_COMPANY_ID): два счёта одним платежом, частичная оплата,
 переплата → аванс → зачёт, повтор по ключу, счёт на две услуги и строка с

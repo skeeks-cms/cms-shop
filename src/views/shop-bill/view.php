@@ -37,9 +37,15 @@ CSS
 
                 <p>Комментарий: <b><?= \yii\helpers\Html::encode($model->description); ?></b></p>
 
-                <p>
-                    К оплате: <?= \yii\helpers\Html::tag('b', (string)$model->money); ?>
-                </p>
+                <?php if ($model->isPartiallyPaid) : ?>
+                    <p>Сумма счёта: <?= \yii\helpers\Html::tag('b', (string)$model->money); ?></p>
+                    <p>Уже оплачено: <?= \yii\helpers\Html::tag('b', \Yii::$app->formatter->asDecimal($model->paidTotal, 2).' '.\yii\helpers\Html::encode($model->currency_code)); ?></p>
+                    <p>Осталось оплатить: <?= \yii\helpers\Html::tag('b', \Yii::$app->formatter->asDecimal($model->remainingAmount, 2).' '.\yii\helpers\Html::encode($model->currency_code)); ?></p>
+                <?php else : ?>
+                    <p>
+                        К оплате: <?= \yii\helpers\Html::tag('b', (string)$model->money); ?>
+                    </p>
+                <?php endif; ?>
                 <p>
                     Тип оплаты: <?= \yii\helpers\Html::tag('b', \yii\helpers\Html::encode($model->billPaySystemName)); ?>
                 </p>
