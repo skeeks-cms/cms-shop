@@ -316,10 +316,6 @@ class ShopOrderItem extends ActiveRecord
         $this->notes = $productPrice->typePrice->name;
 
         $this->name = $product->cmsContentElement->productName;
-        //Ставка НДС фиксируется при оформлении; позиции уже оформленных заказов её не меняют
-        if (!$this->shopOrder || !$this->shopOrder->is_created) {
-            $this->vat_rate = static::productVatRate($product);
-        }
         //$this->name = $parentElement ? $parentElement->name : $product->cmsContentElement->name;
         $this->weight = $product->WeightPerOneMeasure;
 
@@ -393,37 +389,18 @@ class ShopOrderItem extends ActiveRecord
         return $this->hasMany(ShopOrderItemProperty::class, ['shop_order_item_id' => 'id']);
     }
     /**
-     * Ставка НДС товара для позиции: ставка ShopVat товара, если НДС включён в цену.
-     * Товар без ставки или с НДС сверх цены — 0 (налог позиции не считается, как раньше).
-     *
-     * @param ShopProduct $product
-     * @return float
-     */
-    public static function productVatRate($product)
-    {
-        if (!$product || !$product->vat_id || $product->vat_included === 'N') {
-            return 0.0;
-        }
-        $vat = ShopVat::findOne($product->vat_id);
-        return $vat ? (float)$vat->rate : 0.0;
-    }
-
-    /**
      * Значение налога за одну единицу товара
      *
      * @return Money
      */
     public function getMoneyVat()
     {
-        $rate = (float)$this->vat_rate;
-        //Ставка не задана — налога нет (как у всех позиций до заполнения vat_rate)
-        if ($rate <= 0) {
+        if ((float)$this->vat_rate == 0) {
             return new Money("0", $this->currency_code);
         }
 
-        //НДС включён в цену: цена × ставка / (100 + ставка); для 18 % — прежний расчёт
         $value = $this->money->getValue();
-        $calculateValue = $value * $rate / (100 + $rate);
+        $calculateValue = $value - ($value * 100 / 118);
 
         return new Money((string)$calculateValue, $this->currency_code);
     }
