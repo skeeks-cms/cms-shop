@@ -310,6 +310,56 @@ try {
         $s->saveBillItems();
         check(ShopBill::findOne($s->id)->billItems[0]->cms_deal_id === null, 'чужой номер строки — без услуги, по названию не угадываем');
     }
+
+    echo "=== третье ревью\n";
+    echo "--- T1. «Разнести автоматически» (без списка) не снимает старую онлайн-оплату\n";
+    $older = $bill(100, ['created_at' => $now - 86400 * 400]);
+    $a = $bill(100);
+    $p = $payment(100);
+    $db->createCommand()->update('shop_bill', ['paid_at' => time(), 'shop_payment_id' => $p->id], ['id' => $a->id])->execute();
+    $alloc->auto(ShopPayment::findOne($p->id), 't1-'.$p->id);
+    $a->refresh(); $older->refresh(); $p->refresh();
+    check($a->paid_at && !$older->paid_at && la($a->id, $p->id) === 100.0 && $p->freeAmount === 0.0, 'А остаётся оплаченным, старый счёт денег не получил, аванса нет');
+    check(ShopBill2payment::find()->select('source')->andWhere(['shop_bill_id' => $a->id, 'shop_payment_id' => $p->id])->scalar() === PaymentAllocator::SOURCE_GATEWAY, 'назначение осталось «онлайн-оплата»');
+    $alloc->auto(ShopPayment::findOne($p->id), 't1b-'.$p->id);
+    $a->refresh(); $older->refresh();
+    check($a->paid_at && !$older->paid_at, 'повторная авторазноска тоже не переносит онлайн-оплату');
+
+    echo "--- T4. услуга: старая часть оплаты без суммы + новая с суммой\n";
+    $db->createCommand()->insert('cms_deal', ['created_at' => $now, 'start_at' => $now, 'cms_deal_type_id' => (int)$db->createCommand('SELECT id FROM cms_deal_type LIMIT 1')->queryScalar(),
+        'cms_company_id' => $company->id, 'name' => 'T4', 'description' => '', 'amount' => 100, 'currency_code' => 'RUB', 'is_periodic' => 0, 'is_active' => 1, 'is_auto' => 0])->execute();
+    $d4 = (int)$db->getLastInsertID();
+    $s = $bill(100);
+    $db->createCommand()->insert('cms_deal2bill', ['cms_deal_id' => $d4, 'shop_bill_id' => $s->id, 'created_at' => time()])->execute();
+    $oldPay = $payment(60);
+    $db->createCommand()->insert('shop_bill2payment', ['shop_bill_id' => $s->id, 'shop_payment_id' => $oldPay->id, 'created_at' => time()])->execute();
+    $newPay = $payment(40);
+    $alloc->manual(ShopPayment::findOne($newPay->id), [$s->id => 40], 't4-'.$newPay->id);
+    $s->refresh();
+    $dp = $alloc->dealPaid(\skeeks\cms\models\CmsDeal::findOne($d4))['RUB'];
+    check($s->paid_at && $dp['paid'] === 100.0 && $dp['remaining'] === 0.0, 'счёт оплачен, услуга — оплачено 100, остаток 0');
+
+    echo "--- T5. полностью оплаченный счёт закрывает каждую услугу без копеечного долга\n";
+    $t5 = [];
+    foreach (['T5-A', 'T5-B'] as $dn) {
+        $db->createCommand()->insert('cms_deal', ['created_at' => $now, 'start_at' => $now, 'cms_deal_type_id' => (int)$db->createCommand('SELECT id FROM cms_deal_type LIMIT 1')->queryScalar(),
+            'cms_company_id' => $company->id, 'name' => $dn, 'description' => '', 'amount' => 0.01, 'currency_code' => 'RUB', 'is_periodic' => 0, 'is_active' => 1, 'is_auto' => 0])->execute();
+        $t5[] = (int)$db->getLastInsertID();
+    }
+    $s = $bill(0.02);
+    foreach ($t5 as $d) {
+        $db->createCommand()->insert('cms_deal2bill', ['cms_deal_id' => $d, 'shop_bill_id' => $s->id, 'created_at' => time()])->execute();
+    }
+    $payment(0.01, [$s->id]);
+    $payment(0.01, [$s->id]);
+    $s->refresh();
+    $ok = (bool)$s->paid_at;
+    foreach ($t5 as $d) {
+        $dp = $alloc->dealPaid(\skeeks\cms\models\CmsDeal::findOne($d))['RUB'];
+        $recorded = round((float)$db->createCommand('SELECT SUM(dp.amount) FROM cms_deal2payment dp JOIN shop_bill2payment bp ON bp.shop_payment_id = dp.shop_payment_id WHERE dp.cms_deal_id = :d AND bp.shop_bill_id = :b', [':d' => $d, ':b' => $s->id])->queryScalar(), 2);
+        $ok = $ok && $dp['paid'] === 0.01 && $dp['remaining'] === 0.0 && $recorded === 0.01;
+    }
+    check($ok, 'каждая услуга оплачена на 0,01, долга нет, записанное совпадает с карточкой');
 } catch (Throwable $e) {
     $tx->rollBack();
     echo "\n".$e->getMessage()."\n".$e->getFile().':'.$e->getLine()."\n";

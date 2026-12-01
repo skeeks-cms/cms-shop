@@ -496,23 +496,32 @@ class PaymentAllocator
     {
         $bills = $this->candidateBills($payment, $billIds);
         $available = static::money($payment->amount);
-        // Деньги старой онлайн-оплаты (ссылка shop_payment_id без строки связи) уже потрачены.
-        foreach (static::implicitGatewayBills($payment) as $spent) {
-            $available = max(0.0, static::money($available - $spent));
+        $result = [];
+        // Онлайн-оплата сделана за конкретный счёт: её назначение закреплено и
+        // авторазноской не переносится — и старая ссылка shop_payment_id без строки
+        // связи, и связь с источником «онлайн-оплата». Сначала резервируем их.
+        $fixed = static::implicitGatewayBills($payment);
+        foreach (ShopBill2payment::find()->andWhere(['shop_payment_id' => $payment->id, 'source' => static::SOURCE_GATEWAY])->andWhere(['not', ['amount' => null]])->all() as $gatewayLink) {
+            $fixed[(int)$gatewayLink->shop_bill_id] = static::money($gatewayLink->amount);
+        }
+        foreach ($fixed as $fixedBillId => $fixedAmount) {
+            $available = max(0.0, static::money($available - $fixedAmount));
+            if ($billIds === null || in_array((int)$fixedBillId, array_map('intval', $billIds), true)) {
+                $result[(int)$fixedBillId] = $fixedAmount;
+            }
         }
         if ($billIds !== null) {
             // Разноска только по выбранным счетам: деньги, уже отнесённые на другие
             // счета этого платежа, остаются там и тратиться второй раз не могут.
             foreach ($this->currentMap($payment) as $otherBillId => $otherAmount) {
-                if (!in_array((int)$otherBillId, array_map('intval', $billIds), true)) {
+                if (!in_array((int)$otherBillId, array_map('intval', $billIds), true) && !isset($fixed[(int)$otherBillId])) {
                     $available = static::money($available - $otherAmount);
                 }
             }
             $available = max(0.0, $available);
         }
-        $result = [];
         foreach ($bills as $bill) {
-            if (!static::isDirectionAllowed($bill, $payment)) {
+            if (isset($result[(int)$bill->id]) || !static::isDirectionAllowed($bill, $payment)) {
                 continue;
             }
             $give = min(static::billRemaining($bill, $payment->id), $available);
@@ -663,8 +672,11 @@ class PaymentAllocator
         }
 
         return $this->operation('gateway:'.$payment->id.':'.$bill->id, 'gateway', $payment, $bill, function () use ($bill, $payment) {
+            $this->lock(ShopBill::tableName(), [$bill->id]);
             $map = $payment->allocated_amount === null && !static::isLegacyPayment($payment) ? [] : $this->currentMap($payment);
-            $map[(int)$bill->id] = static::money(min((float)$payment->amount, (float)$bill->amount));
+            // На счёт — только его остаток: если часть уже оплачена другим способом, лишнее
+            // поступление банка остаётся неразнесённым (аванс клиента), а не задваивает оплату.
+            $map[(int)$bill->id] = static::money(min((float)$payment->amount, static::billRemaining(ShopBill::findOne($bill->id), $payment->id)));
             // Шлюз сам выбрал счёт: плательщика и видимость не проверяем.
             return $this->write($payment, $map, static::SOURCE_GATEWAY, false, [(int)$bill->id], false);
         });
@@ -758,30 +770,69 @@ class PaymentAllocator
         foreach ($deal->getBills()->andWhere([ShopBill::tableName().'.closed_at' => null])->all() as $bill) {
             $shares = static::dealShares($bill);
             $share = $shares[(int)$deal->id] ?? 0;
-            $billAmount = static::money($bill->amount);
-            $amountLinks = static::isReady()
-                ? ShopBill2payment::find()->select('amount')->andWhere(['shop_bill_id' => $bill->id])->andWhere(['not', ['amount' => null]])->column()
-                : [];
-            if ($billAmount <= 0) {
-                $paid = 0;
-            } elseif ($amountLinks) {
-                // Как записано в платежах (cms_deal2payment): каждая оплата делится отдельно
-                // целыми копейками — сумма по услугам совпадает с записанной.
-                $paid = 0;
-                foreach ($amountLinks as $linkAmount) {
-                    $paid += static::splitKopecks($linkAmount, $shares)[(int)$deal->id] ?? 0;
-                }
-                $paid = static::money(min($paid, $share));
-            } else {
-                $paidBill = $bill->paid_at ? $billAmount : min($billAmount, static::billPaidAmount($bill));
-                $paid = static::splitKopecks($paidBill, $shares)[(int)$deal->id] ?? 0;
+            // То же деление, что записывается в платежи (cms_deal2payment): старые и новые
+            // оплаты счёта вместе, по порядку, с учётом уже оплаченного по каждой услуге.
+            $paid = 0;
+            foreach (static::dealPaymentSplit($bill) as $parts) {
+                $paid += $parts[(int)$deal->id] ?? 0;
             }
+            $paid = static::money($paid);
             $currency = (string)$bill->currency_code;
             $result[$currency]['billed'] = static::money(($result[$currency]['billed'] ?? 0) + $share);
             $result[$currency]['paid'] = static::money(($result[$currency]['paid'] ?? 0) + $paid);
         }
         foreach ($result as $currency => $row) {
             $result[$currency]['remaining'] = max(0.0, static::money($row['billed'] - $row['paid']));
+        }
+
+        return $result;
+    }
+
+    /**
+     * Как оплаты счёта делятся между его услугами. Оплаты — все, как в самом счёте
+     * (связи с суммой, старые связи без суммы — всем платежом, старая онлайн-оплата),
+     * по порядку и не больше суммы счёта. Каждая делится целыми копейками по ещё не
+     * оплаченной части долей услуг: полностью оплаченный счёт закрывает каждую услугу
+     * ровно на её долю, без копеечных «долгов».
+     *
+     * @param ShopBill $bill
+     * @return array shop_payment_id => [cms_deal_id => сумма] (0 — счёт оплачен без платежей)
+     */
+    public static function dealPaymentSplit(ShopBill $bill)
+    {
+        $shares = static::dealShares($bill);
+        $billAmount = static::money($bill->amount);
+        if (!$shares || $billAmount <= 0) {
+            return [];
+        }
+
+        $parts = [];
+        $total = 0.0;
+        $rows = static::billRows($bill);
+        foreach ($rows as $paymentId => $row) {
+            $part = $row['amount'] === null ? (float)$row['payment_amount'] : (float)$row['amount'];
+            $part = static::money(min($part, max(0.0, $billAmount - $total)));
+            if ($part > 0) {
+                $parts[(int)$paymentId] = $part;
+                $total = static::money($total + $part);
+            }
+        }
+        if (!$rows && $bill->paid_at) {
+            $parts[0] = $billAmount;
+        }
+
+        $given = array_fill_keys(array_keys($shares), 0.0);
+        $result = [];
+        foreach ($parts as $paymentId => $part) {
+            $weights = [];
+            foreach ($shares as $dealId => $share) {
+                $weights[$dealId] = max(0.0, static::money($share - $given[$dealId]));
+            }
+            $split = static::splitKopecks($part, $weights);
+            foreach ($split as $dealId => $value) {
+                $given[$dealId] = static::money($given[$dealId] + $value);
+            }
+            $result[$paymentId] = $split;
         }
 
         return $result;
@@ -861,6 +912,12 @@ class PaymentAllocator
         if ($hasAmounts) {
             foreach (static::dealShares($bill) as $dealId => $share) {
                 CmsDeal2bill::updateAll(['amount' => $share], ['cms_deal_id' => $dealId, 'shop_bill_id' => $bill->id]);
+            }
+            // Деление оплат по услугам идёт по порядку оплат счёта: изменение одной
+            // оплаты может сдвинуть доли других — пересчитываем все оплаты счёта.
+            $paymentIds = ShopBill2payment::find()->select('shop_payment_id')->andWhere(['shop_bill_id' => $bill->id])->andWhere(['not', ['amount' => null]])->column();
+            foreach (ShopPayment::find()->andWhere(['id' => $paymentIds ?: [0]])->all() as $billPayment) {
+                $this->recalcPaymentDeals($billPayment);
             }
         }
 
@@ -958,8 +1015,8 @@ class PaymentAllocator
             if (static::money($bill->amount) <= 0) {
                 continue;
             }
-            // Целыми копейками: сумма по услугам равна сумме связи.
-            foreach (static::splitKopecks($link->amount, static::dealShares($bill)) as $dealId => $part) {
+            // Доля этого платежа в общем делении оплат счёта (dealPaymentSplit()).
+            foreach (static::dealPaymentSplit($bill)[(int)$payment->id] ?? [] as $dealId => $part) {
                 $byDeal[$dealId] = static::money(($byDeal[$dealId] ?? 0) + $part);
             }
         }
@@ -1063,7 +1120,8 @@ class PaymentAllocator
             if (isset($links[$billId])) {
                 $link = $links[$billId];
                 $values = ['amount' => $amount, 'updated_by' => $userId, 'updated_at' => time()];
-                if (in_array($billId, $touched) || $link->source === null) {
+                // Источник «онлайн-оплата» сохраняется: это закреплённое назначение.
+                if ((in_array($billId, $touched) || $link->source === null) && $link->source !== static::SOURCE_GATEWAY) {
                     $values['source'] = $source;
                 }
                 ShopBill2payment::updateAll($values, ['id' => $link->id]);
