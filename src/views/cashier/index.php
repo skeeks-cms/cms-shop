@@ -511,7 +511,7 @@ JS
 
 
                             <!--<div class="sc-dfVpRl bMKUXX">
-                                <input id="sum-input" type="number" placeholder="0.00 ₽" class="sc-gzOgki cSSjPU" value="0">
+                                <input id="sum-input" type="number" step="0.01" min="0" placeholder="0.00 ₽" class="sc-gzOgki cSSjPU" value="0">
                                 <span>Сумма</span>
                             </div>-->
                             <div style="margin-top: 15px;">

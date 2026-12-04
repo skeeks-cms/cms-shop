@@ -1013,6 +1013,7 @@ JS
 
                 'amount' => [
                     'class'        => NumberField::class,
+                    'step'         => 0.01,
                 ],
 
                 'comment' => [

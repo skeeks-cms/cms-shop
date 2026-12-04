@@ -232,7 +232,7 @@ class AdminDeliveryController extends BackendModelStandartController
                         'colClass' => 'col-3',
                     ],
 
-                    'price' => NumberField::class,
+                    'price' => ['class' => NumberField::class, 'step' => 0.01],
 
                     ['class' => HtmlColEnd::class],
 
@@ -252,6 +252,7 @@ class AdminDeliveryController extends BackendModelStandartController
 
                     'free_price_from' => [
                         'class' => NumberField::class,
+                        'step'  => 0.01,
                     ],
 
                 ],

@@ -489,6 +489,10 @@ class ShopPayment extends \skeeks\cms\base\ActiveRecord
             [['cms_site_id'], 'default', 'value' => \Yii::$app->skeeks->site->id],
 
 
+            // Russian keyboard: "4 373,99" from the API or a plain text input is 4373.99.
+            [['amount'], 'filter', 'filter' => static function ($value) {
+                return is_string($value) ? str_replace([',', ' ', "\u{00A0}"], ['.', '', ''], trim($value)) : $value;
+            }],
             [['amount'], 'number'],
             [['external_data'], 'safe'],
             [['comment'], 'string'],

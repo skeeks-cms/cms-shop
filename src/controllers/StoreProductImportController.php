@@ -290,10 +290,12 @@ class StoreProductImportController extends BackendModelStandartController
                 'class' => NumberField::class
             ],
             'purchase_price' => [
-                'class' => NumberField::class
+                'class' => NumberField::class,
+                'step'  => 0.01
             ],
             'selling_price' => [
-                'class' => NumberField::class
+                'class' => NumberField::class,
+                'step'  => 0.01
             ],
 
         ];

@@ -271,11 +271,13 @@ class AdminDiscountController extends BackendModelStandartController
 
                     'value' => [
                         'class' => NumberField::class,
+                        'step'  => 0.01,
                     ],
 
 
                     'max_discount' => [
                         'class' => NumberField::class,
+                        'step'  => 0.01,
                     ],
 
                     'currency_code' => [
@@ -319,6 +321,7 @@ class AdminDiscountController extends BackendModelStandartController
                 'fields' => [
                     'min_order_sum' => [
                         'class' => NumberField::class,
+                        'step'  => 0.01,
                     ],
                 ],
             ];

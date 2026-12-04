@@ -820,9 +820,11 @@ class StoreProductController extends BackendModelStandartController
             ],
             'purchase_price' => [
                 'class' => NumberField::class,
+                'step'  => 0.01,
             ],
             'selling_price'  => [
                 'class' => NumberField::class,
+                'step'  => 0.01,
             ],
 
         ];
@@ -841,9 +843,11 @@ class StoreProductController extends BackendModelStandartController
             ],
             'purchase_price' => [
                 'class' => NumberField::class,
+                'step'  => 0.01,
             ],
             'selling_price'  => [
                 'class' => NumberField::class,
+                'step'  => 0.01,
             ],
             [
                 'class'   => HtmlBlock::class,

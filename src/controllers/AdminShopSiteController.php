@@ -245,6 +245,7 @@ class AdminShopSiteController extends BackendModelController
                     ],
                     'order_min_price' => [
                         'class'    => NumberField::class,
+                        'step'     => 0.01,
                     ],
                     /*'order_free_shipping_from_price' => [
                         'class'    => NumberField::class,
