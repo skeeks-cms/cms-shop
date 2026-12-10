@@ -192,7 +192,7 @@ $stateContract = $pick([
     ArrayHelper::getValue($documentData, 'state_contract_identifier'),
 ], '-');
 $baseDocument = $pick([
-    ShopDocument::formatBaseDocument($model->resolvedBaseDocument('upd')),
+    $model->baseDocumentText('upd'),
     ArrayHelper::getValue($documentData, 'upd.base_document'),
     $model->description,
 ], '-');

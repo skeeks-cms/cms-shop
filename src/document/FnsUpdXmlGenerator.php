@@ -87,7 +87,15 @@ class FnsUpdXmlGenerator
         $transfer->setAttribute('СодОпер', 'Товары переданы, работы выполнены, услуги оказаны');
         $transfer->setAttribute('ДатаПер', date('d.m.Y', $issuedAt));
         $baseDocument = $model->resolvedBaseDocument('upd');
-        if ($baseDocument['name'] !== '' || $baseDocument['number'] !== '' || $baseDocument['date'] !== '') {
+        if ($baseDocument['documents']) {
+            // Услуги счёта оказаны по нескольким договорам: основание — каждый из них.
+            foreach ($baseDocument['documents'] as $row) {
+                $base = $this->append($dom, $transfer, 'ОснПер');
+                $base->setAttribute('РеквНаимДок', $this->short($row['name'] ?: 'Документ', 255));
+                $base->setAttribute('РеквНомерДок', $this->short($row['number'] ?: 'б/н', 255));
+                $base->setAttribute('РеквДатаДок', $row['date'] ? date('d.m.Y', strtotime($row['date'])) : date('d.m.Y', $issuedAt));
+            }
+        } elseif ($baseDocument['name'] !== '' || $baseDocument['number'] !== '' || $baseDocument['date'] !== '') {
             $base = $this->append($dom, $transfer, 'ОснПер');
             $base->setAttribute('РеквНаимДок', $this->short($baseDocument['name'] ?: 'Документ', 255));
             $base->setAttribute('РеквНомерДок', $this->short($baseDocument['number'] ?: 'б/н', 255));

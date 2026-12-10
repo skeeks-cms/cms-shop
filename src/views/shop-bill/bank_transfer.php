@@ -25,6 +25,8 @@ foreach ($billItems as $billItem) {
 $hasBillDiscount = (float)$model->discount_amount > 0;
 $hasDiscounts = $hasItemDiscounts || $hasBillDiscount;
 $hasDescription = trim((string)$model->description) !== '';
+// Основание — действующий подписанный договор услуг счёта; без него строки нет.
+$contractBasis = \skeeks\cms\shop\contract\BillContracts::billText($model);
 ?>
 
 <section class="sx-print-no-margin">
@@ -103,6 +105,10 @@ $hasDescription = trim((string)$model->description) !== '';
 
                 <?php if($model->billSenderName) : ?>
                     <p>Плательщик: <b><?= \yii\helpers\Html::encode($model->billSenderName); ?>, ИНН <?= \yii\helpers\Html::encode($model->billSenderInn); ?></b></p>
+                <?php endif; ?>
+
+                <?php if ($contractBasis !== '') : ?>
+                    <p>Основание: <?= \yii\helpers\Html::encode($contractBasis); ?></p>
                 <?php endif; ?>
 
                 <?php if ($hasDescription) : ?>

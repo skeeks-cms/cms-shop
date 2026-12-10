@@ -17,6 +17,7 @@ use skeeks\cms\models\CmsDeal;
 use skeeks\cms\models\CmsUser;
 use skeeks\cms\money\models\MoneyCurrency;
 use skeeks\cms\money\Money;
+use skeeks\cms\shop\contract\BillContracts;
 use skeeks\cms\shop\models\queries\ShopDocumentQuery;
 use Yii;
 use yii\helpers\ArrayHelper;
@@ -603,6 +604,15 @@ class ShopDocument extends \skeeks\cms\base\ActiveRecord
         $paymentDocument = static::formatPaymentDocuments($paymentDocuments);
         $shipmentDocumentsText = $this->shipmentDocumentsTextFromBill($bill);
 
+        // Основание: действующий подписанный договор услуг счёта, иначе, как раньше, сам счёт.
+        $contractRows = BillContracts::rows($bill);
+        $contractBase = BillContracts::baseRows($contractRows);
+        $base = BillContracts::kind($contractRows) === BillContracts::KIND_ONE ? $contractBase[0] : [
+            'name'   => 'Счет',
+            'number' => (string)$bill->id,
+            'date'   => date('Y-m-d', (int)$bill->created_at),
+        ];
+
         $data['upd'] = [
             'status'                    => '2',
             'payment_documents'         => $paymentDocuments,
@@ -611,9 +621,9 @@ class ShopDocument extends \skeeks\cms\base\ActiveRecord
             'advance_documents'         => [],
             'advance_document'          => '',
             'base_document'             => (string)$bill->description,
-            'base_document_name'        => 'Счет',
-            'base_document_number'      => (string)$bill->id,
-            'base_document_date'        => date('Y-m-d', (int)$bill->created_at),
+            'base_document_name'        => $base['name'],
+            'base_document_number'      => $base['number'],
+            'base_document_date'        => $base['date'],
             'transport_info'            => '',
             'shipping_document'         => $shipmentDocumentsText,
             'seller_other_info'         => '',
@@ -623,6 +633,10 @@ class ShopDocument extends \skeeks\cms\base\ActiveRecord
             //Пустой адрес грузополучателя в печати и XML заменяется адресом покупателя
             'consignee_address'         => $consigneeAddress,
         ];
+        if ($contractBase && $base['name'] === 'Счет') {
+            // Договоров несколько (или договор не у всех строк): печатается их перечень.
+            $data['upd']['base_documents'] = $contractBase;
+        }
 
         $data['waybill'] = [
             'shipper'            => $sellerName,
@@ -630,7 +644,7 @@ class ShopDocument extends \skeeks\cms\base\ActiveRecord
             'consignee'          => $buyerName,
             'consignee_address'  => $consigneeAddress,
             'transport_document' => '',
-            'base_document'      => (string)$bill->description,
+            'base_document'      => $contractBase ? BillContracts::text($contractBase) : (string)$bill->description,
             'operation_type'     => '',
         ];
 
@@ -727,9 +741,18 @@ class ShopDocument extends \skeeks\cms\base\ActiveRecord
         $number = trim((string)ArrayHelper::getValue($section, 'base_document_number'));
         $date = static::normalizeDocumentDateValue(ArrayHelper::getValue($section, 'base_document_date'));
         $additionalInfo = trim((string)ArrayHelper::getValue($section, 'base_document', $this->description));
+        // Перечень договоров-оснований, если их несколько; у одного договора — name, number, date.
+        $documents = static::normalizeBaseDocuments(ArrayHelper::getValue($section, 'base_documents', []));
 
         if ($name !== '' || $number !== '' || $date !== '') {
-            return compact('name', 'number', 'date', 'additionalInfo');
+            return compact('name', 'number', 'date', 'additionalInfo', 'documents');
+        }
+
+        // Основание в документе не записано: договор услуг, иначе счёт.
+        $contractRows = BillContracts::documentRows($this);
+        $documents = BillContracts::baseRows($contractRows);
+        if (BillContracts::kind($contractRows) === BillContracts::KIND_ONE) {
+            return array_merge($documents[0], ['additionalInfo' => $additionalInfo, 'documents' => []]);
         }
 
         $bills = $this->bills;
@@ -740,10 +763,92 @@ class ShopDocument extends \skeeks\cms\base\ActiveRecord
                 'number'         => (string)$bill->id,
                 'date'           => date('Y-m-d', (int)$bill->created_at),
                 'additionalInfo' => $additionalInfo,
+                'documents'      => $documents,
             ];
         }
 
-        return compact('name', 'number', 'date', 'additionalInfo');
+        return compact('name', 'number', 'date', 'additionalInfo', 'documents');
+    }
+
+    /**
+     * Основание одной строкой для печати: перечень договоров либо «Вид №… от …».
+     *
+     * @param string $sectionName
+     * @return string
+     */
+    public function baseDocumentText($sectionName = 'upd')
+    {
+        $base = $this->resolvedBaseDocument($sectionName);
+
+        return $base['documents'] ? BillContracts::text($base['documents']) : static::formatBaseDocument($base);
+    }
+
+    /**
+     * Основание-договор для документов без своего поля основания (акт): пусто, если
+     * основание — счёт или не указано.
+     *
+     * @return string
+     */
+    public function contractBasisText()
+    {
+        $base = $this->resolvedBaseDocument('upd');
+        if ($base['documents']) {
+            return BillContracts::text($base['documents']);
+        }
+
+        return mb_stripos($base['name'], BillContracts::BASE_NAME) === 0 ? static::formatBaseDocument($base) : '';
+    }
+
+    public static function normalizeBaseDocuments($rows)
+    {
+        $result = [];
+        foreach (is_array($rows) ? $rows : [] as $row) {
+            if (!is_array($row)) {
+                continue;
+            }
+            $item = [
+                'name'   => trim((string)ArrayHelper::getValue($row, 'name')),
+                'number' => trim((string)ArrayHelper::getValue($row, 'number')),
+                'date'   => static::normalizeDocumentDateValue(ArrayHelper::getValue($row, 'date')),
+            ];
+            if ($item['name'] !== '' || $item['number'] !== '' || $item['date'] !== '') {
+                $result[] = $item;
+            }
+        }
+
+        return $result;
+    }
+
+    /**
+     * Перечень договоров-оснований хранится рядом с полями основания, а форма документа
+     * его не передаёт: при сохранении без правки основания перечень остаётся, а ручная
+     * правка вида, номера или даты его снимает (она главнее).
+     */
+    protected function keptBaseDocuments(array $section)
+    {
+        if (array_key_exists('base_documents', $section)) {
+            return static::normalizeBaseDocuments($section['base_documents']);
+        }
+        if ($this->isNewRecord) {
+            return [];
+        }
+
+        $old = $this->getOldAttribute('document_data');
+        if (is_string($old)) {
+            $old = json_decode($old, true);
+        }
+        $oldSection = (array)ArrayHelper::getValue((array)$old, 'upd', []);
+        foreach (['base_document_name', 'base_document_number'] as $key) {
+            if (trim((string)ArrayHelper::getValue($section, $key)) !== trim((string)ArrayHelper::getValue($oldSection, $key))) {
+                return [];
+            }
+        }
+        if (static::normalizeDocumentDateValue(ArrayHelper::getValue($section, 'base_document_date'))
+            !== static::normalizeDocumentDateValue(ArrayHelper::getValue($oldSection, 'base_document_date'))) {
+            return [];
+        }
+
+        return static::normalizeBaseDocuments(ArrayHelper::getValue($oldSection, 'base_documents', []));
     }
 
     public static function formatBaseDocument(array $row)
@@ -813,6 +918,13 @@ class ShopDocument extends \skeeks\cms\base\ActiveRecord
             $section['base_document_date'] = static::normalizeDocumentDateValue(
                 ArrayHelper::getValue($section, 'base_document_date')
             );
+            if ($sectionName === 'upd') {
+                $baseDocuments = $this->keptBaseDocuments($section);
+                unset($section['base_documents']);
+                if ($baseDocuments) {
+                    $section['base_documents'] = $baseDocuments;
+                }
+            }
 
             $data[$sectionName] = $section;
         }

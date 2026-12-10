@@ -88,6 +88,10 @@ if (!$logoSrc && \Yii::$app->has('skeeks') && \Yii::$app->skeeks->site && \Yii::
     <?php if ($model->description) : ?>
         <p class="sx-document-comment"><?= nl2br(Html::encode($model->description)); ?></p>
     <?php endif; ?>
+    <?php $contractBasis = $model->contractBasisText(); ?>
+    <?php if ($contractBasis !== '') : ?>
+        <p class="sx-document-comment">Основание: <?= Html::encode($contractBasis); ?></p>
+    <?php endif; ?>
     <?php if ($model->comment_before) : ?>
         <p class="sx-document-comment"><?= nl2br(Html::encode($model->comment_before)); ?></p>
     <?php endif; ?>
