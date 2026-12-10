@@ -56,8 +56,15 @@ try {
     $seller = \skeeks\cms\models\CmsContractor::find()->our()->one();
     $buyer = $stand->contractor([], $company);
 
-    $signed = static function (CmsContract $contract) use ($db, $today, $day): CmsContract {
+    // Подписан обеими сторонами: отметки и подтверждение (скан), как их оставляет ContractService.
+    $marked = static function (CmsContract $contract) use ($db, $today, $day): CmsContract {
         $db->createCommand()->update(CmsContract::tableName(), ['signed_our_at' => $today - 20 * $day, 'signed_party_at' => $today - 19 * $day], ['id' => $contract->id])->execute();
+
+        return CmsContract::findOne((int)$contract->id);
+    };
+    $signed = static function (CmsContract $contract) use ($marked, $stand): CmsContract {
+        $contract = $marked($contract);
+        $contract->attachFiles([$stand->token('scan.pdf')], \skeeks\cms\models\CmsContractFile::ROLE_SCAN);
 
         return CmsContract::findOne((int)$contract->id);
     };
@@ -127,6 +134,11 @@ try {
         $stand->check(!BillContracts::isBasis($one) && BillContracts::notBasisReason($one) !== '', $what.' договор — не основание');
     }
     $stand->check(!BillContracts::isBasis(null) && BillContracts::notBasisReason($c1) === '', 'нет договора — нет основания; у годного договора причины отказа нет');
+    // Замечание 23: одно правило с подтверждением подписи — отметок без подтверждения мало.
+    $noProof = $marked($contract('БК-БЕЗ-ПОДТВЕРЖДЕНИЯ'));
+    $stand->check($noProof->signState === CmsContract::SIGN_BOTH && !$noProof->hasSignProof() && !BillContracts::isBasis($noProof)
+        && mb_strpos(BillContracts::notBasisReason($noProof), 'подтвержд') !== false,
+        'договор с обеими отметками, но без сохранившегося подтверждения — не основание');
 
     // ---------------------------------------------------------------- договор строки и счёта
     $s1 = $deal('Услуга 1', $c1);
@@ -299,6 +311,54 @@ try {
     $stand->actAs(null);
     $stand->check(BillContracts::visible($partial) === [], 'гость договоров не видит');
     $stand->actAs($stand->admin);
+
+    // ---------------------------------------------------------------- услуга другого клиента (замечание 7)
+    $foreignCompany = $stand->company('чужой клиент');
+    $foreignContract = $stand->contract(['cms_company_id' => $foreignCompany->id, 'number' => 'БК-ЧУЖОЙ', 'contract_date' => '2026-05-01',
+        'status' => CmsContract::STATUS_ACTIVE, 'start_at' => $today - 30 * $day]);
+    $foreignContract = $signed($foreignContract);
+    $db->createCommand()->insert('cms_deal', [
+        'created_at' => $now, 'start_at' => $now, 'cms_deal_type_id' => $dealTypeId, 'cms_company_id' => $foreignCompany->id,
+        'name' => 'Услуга чужого клиента', 'description' => '', 'amount' => 1000, 'currency_code' => 'RUB', 'is_periodic' => 0,
+        'is_active' => 1, 'is_auto' => 0, 'cms_contract_id' => $foreignContract->id,
+    ])->execute();
+    $foreignDeal = CmsDeal::findOne((int)$db->getLastInsertID());
+    $stand->check(BillContracts::isBasis($foreignContract), 'заготовка: договор чужого клиента сам по себе годится основанием');
+
+    // Строка счёта компании ссылается на услугу другой компании (услуга не из услуг счёта).
+    $byItem = $bill([], [$foreignDeal]);
+    $rows = BillContracts::rows($byItem);
+    $stand->check(BillContracts::kind($rows) === BillContracts::KIND_NONE && $rows[0]['contract'] === null && $rows[0]['deal'] === null,
+        'строка с услугой другого клиента: договора у строки нет');
+    $stand->check(BillContracts::billText($byItem) === '' && mb_strpos($print($byItem), 'БК-ЧУЖОЙ') === false, 'счёт не печатает основанием договор другого клиента');
+    $stand->check(BillContracts::visible($byItem) === [], 'карточка счёта не называет договор другого клиента');
+    $doc = ShopDocument::createFromBill($byItem, ShopDocument::TYPE_UPD);
+    $stand->check($doc->document_data['upd']['base_document_name'] === 'Счет' && mb_strpos(json_encode($doc->document_data, JSON_UNESCAPED_UNICODE), 'БК-ЧУЖОЙ') === false,
+        'документ из такого счёта не получает основанием договор другого клиента');
+
+    // То же, когда чужая услуга привязана к счёту (cms_deal2bill), а строка без услуги.
+    $byLink = $bill([$foreignDeal], [null]);
+    $stand->check(BillContracts::kind(BillContracts::rows($byLink)) === BillContracts::KIND_NONE && BillContracts::billText($byLink) === '',
+        'услуга другого клиента среди услуг счёта основания не даёт');
+    $mixed = $bill([$s1, $foreignDeal], [$s1, $foreignDeal]);
+    $stand->check($basisNumbers(BillContracts::rows($mixed)) === ['БК-1'], 'своя услуга рядом с чужой: основанием только договор своей');
+
+    // Запись строки: услуга должна принадлежать клиенту счёта.
+    $edited = ShopBill::findOne((int)$one->id);
+    $edited->billItemsData = [['name' => 'Строка', 'price' => 1000, 'quantity' => 1, 'cms_deal_id' => (int)$foreignDeal->id]];
+    $edited->validate();
+    $error = (string)$edited->getFirstError('billItemsData');
+    $stand->check($error !== '' && mb_strpos($error, 'Услуга чужого клиента') === false && mb_strpos($error, $foreignCompany->name) === false,
+        'счёт со строкой на услугу другого клиента не проходит проверку, услуга и клиент не названы');
+    $edited = ShopBill::findOne((int)$one->id);
+    $edited->billItemsData = [['name' => 'Строка', 'price' => 1000, 'quantity' => 1, 'cms_deal_id' => (int)$s1->id]];
+    $edited->validate();
+    $stand->check(!$edited->hasErrors('billItemsData'), 'строка с услугой клиента счёта проходит ('.$edited->getFirstError('billItemsData').')');
+    $item = new \skeeks\cms\shop\models\ShopBillItem(['shop_bill_id' => (int)$one->id, 'name' => 'Строка', 'price' => 1000, 'amount' => 1000, 'quantity' => 1,
+        'cms_deal_id' => (int)$foreignDeal->id]);
+    $stand->check(!$item->validate(['cms_deal_id']), 'строка счёта сама не принимает услугу другого клиента');
+    $item->cms_deal_id = (int)$s1->id;
+    $stand->check($item->validate(['cms_deal_id']), 'строка счёта принимает услугу клиента счёта');
 
     echo "\nOK: {$stand->checks} checks\n";
 } finally {

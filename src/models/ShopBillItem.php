@@ -76,6 +76,7 @@ class ShopBillItem extends \skeeks\cms\base\ActiveRecord
         return [
             [['created_by', 'updated_by', 'created_at', 'updated_at', 'shop_bill_id', 'shop_product_id', 'sort', 'cms_deal_id'], 'integer'],
             [['cms_deal_id'], 'default', 'value' => null],
+            [['cms_deal_id'], 'validateDeal'],
             [['shop_bill_id', 'name'], 'required'],
             [['quantity', 'price', 'amount', 'discount_amount'], 'number'],
             [['name'], 'string', 'max' => 255],
@@ -124,6 +125,22 @@ class ShopBillItem extends \skeeks\cms\base\ActiveRecord
         $baseAmount = max($this->quantity * $this->price, 0);
         $this->discount_amount = min(max((float)$this->discount_amount, 0), $baseAmount);
         $this->amount = round($baseAmount - $this->discount_amount, 4);
+    }
+
+    /**
+     * Услуга строки — услуга клиента счёта: от неё зависят деление оплаты счёта и
+     * договор-основание (contract\BillContracts). Чужая услуга не называется.
+     */
+    public function validateDeal($attribute)
+    {
+        if (!$this->{$attribute} || (!$this->isNewRecord && !$this->isAttributeChanged($attribute, false))) {
+            return;
+        }
+        $bill = $this->shop_bill_id ? ShopBill::findOne((int)$this->shop_bill_id) : null;
+        $deal = \skeeks\cms\models\CmsDeal::findOne((int)$this->{$attribute});
+        if (!$bill || !\skeeks\cms\shop\contract\BillContracts::dealOfClient($deal, $bill)) {
+            $this->addError($attribute, 'Услуга не относится к клиенту этого счёта.');
+        }
     }
 
     public function getShopBill()

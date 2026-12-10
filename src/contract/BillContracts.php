@@ -45,7 +45,15 @@ class BillContracts
      */
     public static function rows(ShopBill $bill)
     {
-        $deals = ArrayHelper::index((array)$bill->deals, 'id');
+        // Только услуги клиента счёта: услуга другого клиента (привязанная к счёту или
+        // названная строкой) договора строке не даёт — иначе счёт одной компании получил
+        // бы основанием договор другой.
+        $deals = [];
+        foreach ((array)$bill->deals as $one) {
+            if (static::dealOfClient($one, $bill)) {
+                $deals[$one->id] = $one;
+            }
+        }
         $single = count($deals) == 1 ? reset($deals) : null;
         // Строка без услуги: договор единственной услуги счёта либо общий договор всех его услуг.
         $common = array_unique(array_map([static::class, 'contractId'], array_values($deals)));
@@ -54,17 +62,56 @@ class BillContracts
         $rows = [];
         foreach ((array)$bill->billItems as $item) {
             $deal = null;
+            // Строка названа услугой другого клиента: у неё нет ни услуги, ни договора.
+            $foreign = false;
             if ($item->cms_deal_id) {
-                $deal = $deals[$item->cms_deal_id] ?? CmsDeal::findOne((int)$item->cms_deal_id);
+                $deal = $deals[$item->cms_deal_id] ?? null;
+                if (!$deal) {
+                    $found = CmsDeal::findOne((int)$item->cms_deal_id);
+                    $deal = static::dealOfClient($found, $bill) ? $found : null;
+                    $foreign = !$deal;
+                }
             }
-            $rows[] = ['item' => $item, 'deal' => $deal ?: $single, 'contractId' => $deal ? static::contractId($deal) : $common];
+            $rows[] = [
+                'item' => $item,
+                'deal' => $deal ?: ($foreign ? null : $single),
+                'contractId' => $deal ? static::contractId($deal) : ($foreign ? 0 : $common),
+            ];
         }
         if (!$rows) {
             // Старый счёт без строк печатается одной строкой.
             $rows[] = ['item' => null, 'deal' => $single, 'contractId' => $common];
         }
 
-        return static::withContracts($rows);
+        return static::withContracts($rows, $bill);
+    }
+
+    /**
+     * Услуга принадлежит клиенту счёта или документа: та же компания, а у записи без
+     * компании — тот же человек и услуга без компании (как сторона услуги для договора,
+     * CmsDeal::contractSide()). Запись без клиента услуг не имеет.
+     *
+     * @param CmsDeal|null $deal
+     * @param ShopBill|ShopDocument $record
+     * @return bool
+     */
+    public static function dealOfClient($deal, $record)
+    {
+        return $deal && static::sameClient($deal, $record);
+    }
+
+    /**
+     * @param object $owned  услуга или договор: cms_company_id, cms_user_id
+     * @param object $record счёт или документ
+     * @return bool
+     */
+    protected static function sameClient($owned, $record)
+    {
+        if ($record->cms_company_id) {
+            return (int)$owned->cms_company_id === (int)$record->cms_company_id;
+        }
+
+        return $record->cms_user_id && !$owned->cms_company_id && (int)$owned->cms_user_id === (int)$record->cms_user_id;
     }
 
     /**
@@ -83,9 +130,11 @@ class BillContracts
         if (!$bills) {
             $deals = [];
             foreach ((array)$document->deals as $deal) {
-                $deals[] = ['item' => null, 'deal' => $deal, 'contractId' => static::contractId($deal)];
+                if (static::dealOfClient($deal, $document)) {
+                    $deals[] = ['item' => null, 'deal' => $deal, 'contractId' => static::contractId($deal)];
+                }
             }
-            $rows = static::withContracts($deals);
+            $rows = static::withContracts($deals, $document);
         }
 
         return $rows;
@@ -133,9 +182,11 @@ class BillContracts
 
     /**
      * Договор годится основанием: действует (не черновик, не будущий, не истёк, без
-     * заявленного отказа и не расторгнут) и подписан обеими сторонами — отметками
-     * подписей либо подтверждением (скан, подписанный экземпляр, ЭДО): так учтены
-     * старые договоры, внесённые сразу действующими.
+     * заявленного отказа и не расторгнут) и его подпись обеими сторонами подтверждена —
+     * то же правило, что у отметки подписи (CmsContract::hasSignProof(): скан,
+     * подписанный экземпляр или отправка через ЭДО с номером). Договор, внесённый
+     * сразу действующим, отметок подписей не имеет, а подтверждение имеет; договор с
+     * обеими отметками, у которого подтверждения не осталось, основанием не печатается.
      *
      * @param object|null $contract CmsContract
      * @return bool
@@ -150,7 +201,7 @@ class BillContracts
             return false;
         }
 
-        return $contract->getSignState() === $class::SIGN_BOTH || $contract->hasSignProof();
+        return (bool)$contract->hasSignProof();
     }
 
     /**
@@ -167,6 +218,10 @@ class BillContracts
         $class = self::CONTRACT_CLASS;
         if ($contract->getState() !== $class::STATE_ACTIVE) {
             return 'В документах не печатается: '.mb_strtolower($contract->getStateName());
+        }
+
+        if ($contract->getSignState() === $class::SIGN_BOTH) {
+            return 'В документах не печатается: нет подтверждения подписи (подписанного экземпляра, скана или номера документа в ЭДО)';
         }
 
         return 'В документах не печатается: не подписан обеими сторонами';
@@ -267,9 +322,10 @@ class BillContracts
 
     /**
      * @param array[] $rows item, deal, contractId
+     * @param ShopBill|ShopDocument|null $record чей это договор должен быть: договор другого клиента строке не даётся
      * @return array[] item, deal, contract, basis
      */
-    protected static function withContracts(array $rows)
+    protected static function withContracts(array $rows, $record = null)
     {
         $ids = [];
         foreach ($rows as $row) {
@@ -283,11 +339,21 @@ class BillContracts
             $contracts = ArrayHelper::index($class::find()->andWhere([$class::tableName().'.id' => $ids])->all(), 'id');
         }
 
+        // Годность договора считается один раз на договор, а не на каждую его строку.
+        $basis = [];
+        foreach ($contracts as $id => $contract) {
+            if ($record && !static::sameClient($contract, $record)) {
+                unset($contracts[$id]);
+                continue;
+            }
+            $basis[$id] = static::isBasis($contract);
+        }
+
         foreach ($rows as &$row) {
             $contract = $contracts[$row['contractId']] ?? null;
+            $row['basis'] = $contract && $basis[$row['contractId']] ? $contract : null;
             unset($row['contractId']);
             $row['contract'] = $contract;
-            $row['basis'] = static::isBasis($contract) ? $contract : null;
         }
         unset($row);
 

@@ -503,6 +503,14 @@ class ShopBill extends \skeeks\cms\base\ActiveRecord
             return;
         }
 
+        // Услуга строки — услуга клиента этого счёта (от неё зависят деление оплаты и договор-основание).
+        foreach ($rows as $index => $row) {
+            if (!empty($row['cms_deal_id']) && !\skeeks\cms\shop\contract\BillContracts::dealOfClient(CmsDeal::findOne((int)$row['cms_deal_id']), $this)) {
+                $this->addError('billItemsData', 'Позиция '.($index + 1).': услуга не относится к клиенту этого счёта.');
+                return;
+            }
+        }
+
         $amount = 0;
         $discountAmount = 0;
         foreach ($rows as $row) {
@@ -702,6 +710,10 @@ class ShopBill extends \skeeks\cms\base\ActiveRecord
             $item->vat_name = ArrayHelper::getValue($row, 'vat_name');
             if ($hasDeals) {
                 $deal = $takeOldDeal($row);
+                // Унаследованная услуга прежней строки остаётся, только если она клиента счёта (клиент счёта мог смениться).
+                if ($deal && !\skeeks\cms\shop\contract\BillContracts::dealOfClient(CmsDeal::findOne((int)$deal), $this)) {
+                    $deal = null;
+                }
                 $item->cms_deal_id = ArrayHelper::getValue($row, 'cms_deal_id') ?: $deal;
             }
             $item->sort = ($index + 1) * 100;
