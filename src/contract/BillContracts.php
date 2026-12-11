@@ -25,9 +25,12 @@ use yii\helpers\ArrayHelper;
  * Основание записывается в счёт при выставлении ({@see fix()}, колонка
  * `shop_bill.contract_basis`) и дальше печатается из записи ({@see billBasis()}):
  * отказ, расторжение, замена, возврат договора в работу или смена договора у услуги
- * текст выставленного счёта не меняют. Пересчитывают запись изменение состава счёта
- * (строк, услуг, клиента) и действие «Обновить основание» ({@see refresh()}). Счёт
- * без записи (выставлен раньше) считается по текущему состоянию договоров.
+ * текст выставленного счёта не меняют. Пересчитывают запись только то, от чего
+ * основание зависит ({@see signature()}: клиент счёта, услуги счёта, услуга строки), и
+ * действие «Обновить основание» ({@see refresh()}); правка названия, количества, цены,
+ * суммы, товара строки и строки без услуги запись не трогают (решение владельца
+ * 11.12.2026). Счёт без записи (выставлен раньше) считается по текущему состоянию
+ * договоров.
  *
  * Колонка `cms_deal.cms_contract_id` и модель договора появились в skeeks/cms
  * позже этого кода: со старым ядром служба отвечает «договоров нет».
@@ -367,7 +370,8 @@ class BillContracts
      * Основание, записанное в счёт при выставлении.
      *
      * @param ShopBill $bill
-     * @return array|null at (когда записано), sig (отпечаток состава), kind (KIND_*),
+     * @return array|null at (когда записано), sig (отпечаток состава), v (версия отпечатка:
+     *                    1 — прежний, со строками целиком; SIGNATURE_VERSION — нынешний), kind (KIND_*),
      *                    rows (id, name, number, date по каждому договору); null — записи нет
      */
     public static function recorded(ShopBill $bill)
@@ -396,6 +400,7 @@ class BillContracts
         return [
             'at'   => (int)ArrayHelper::getValue($data, 'at'),
             'sig'  => (string)ArrayHelper::getValue($data, 'sig'),
+            'v'    => (int)ArrayHelper::getValue($data, 'v', 1) ?: 1,
             'kind' => in_array($kind, [self::KIND_ONE, self::KIND_MANY], true) && $rows ? $kind : self::KIND_NONE,
             'rows' => $rows,
         ];
@@ -469,14 +474,42 @@ class BillContracts
         return ['kind' => !$base ? self::KIND_NONE : ($allOne && count($base) == 1 ? self::KIND_ONE : self::KIND_MANY), 'rows' => $base];
     }
 
+    /** Версия отпечатка {@see signature()}; запись без версии хранит прежний отпечаток ({@see legacySignature()}). */
+    const SIGNATURE_VERSION = 2;
+
     /**
-     * Отпечаток состава счёта: клиент, услуги и строки. Изменился — счёт по смыслу
-     * выставлен заново, основание пересчитывается.
+     * Отпечаток того, от чего зависит основание счёта (решение владельца 11.12.2026):
+     * клиент счёта, услуги счёта и услуги строк. Изменился — основание пересчитывается.
+     * Название, количество, цена, сумма и товар строки, порядок строк и строки без
+     * услуги в отпечаток не входят: их правка записанное основание не меняет.
      *
      * @param ShopBill $bill
      * @return string
      */
     public static function signature(ShopBill $bill)
+    {
+        $rows = [];
+        foreach ((array)$bill->billItems as $item) {
+            if ($item->hasAttribute('cms_deal_id') && (int)$item->cms_deal_id) {
+                $rows[] = (int)$item->cms_deal_id;
+            }
+        }
+        sort($rows);
+        $deals = array_map('intval', ArrayHelper::getColumn((array)$bill->deals, 'id'));
+        sort($deals);
+
+        return md5(json_encode([self::SIGNATURE_VERSION, (int)$bill->cms_company_id, (int)$bill->cms_user_id, $deals, $rows]));
+    }
+
+    /**
+     * Прежний отпечаток (записи без версии, шаг Д1-10): в нём строки целиком — название,
+     * количество, цена, сумма. Нужен только чтобы узнать, менялся ли счёт с момента
+     * записи, и перевести запись на нынешний отпечаток без пересчёта основания.
+     *
+     * @param ShopBill $bill
+     * @return string
+     */
+    public static function legacySignature(ShopBill $bill)
     {
         $items = [];
         foreach ((array)$bill->billItems as $item) {
@@ -499,12 +532,18 @@ class BillContracts
      * Записать основание в счёт. Вызывает счёт после своего сохранения: при создании
      * ($issued) основание записывается всегда — и пустое тоже: счёт, выставленный до
      * подписания договора, остаётся с основанием «счёт». При изменении записывается
-     * заново, только если у счёта есть запись и состав счёта изменился; счёт без записи
-     * (выставлен до этого правила) остаётся без неё.
+     * заново, только если у счёта есть запись и изменилось то, от чего основание зависит
+     * ({@see signature()}); счёт без записи (выставлен до этого правила) остаётся без неё.
+     * Пересчёт, изменивший основание, оставляет запись в ленте счёта ({@see note()}).
+     *
+     * Запись с прежним отпечатком (без версии): если счёт с момента записи не менялся,
+     * она переводится на нынешний отпечаток без пересчёта ({@see upgrade()}; заранее это
+     * делает миграция m261211_160000); если менялся — пересчитывается, как было бы и по
+     * прежнему правилу.
      *
      * @param ShopBill $bill
      * @param bool $issued счёт только что создан
-     * @return bool запись сделана
+     * @return bool основание записано заново
      */
     public static function fix(ShopBill $bill, $issued = false)
     {
@@ -517,15 +556,75 @@ class BillContracts
             return false;
         }
         $signature = static::signature($fresh);
+        $before = null;
         if (!$issued) {
             $record = static::recorded($fresh);
-            if (!$record || $record['sig'] === $signature) {
+            if (!$record) {
                 return false;
             }
+            if ($record['v'] < self::SIGNATURE_VERSION) {
+                if (static::upgrade($fresh, $bill)) {
+                    return false;
+                }
+            } elseif ($record['sig'] === $signature) {
+                return false;
+            }
+            $before = static::text($record['rows']);
         }
         static::write($bill, $fresh, $signature);
+        if ($before !== null && $before !== ($after = static::billText($bill))) {
+            static::note($bill, 'Основание счёта пересчитано: изменились клиент или услуги счёта — '
+                .($after === '' ? 'основание-договор больше не печатается.' : ($before === '' ? 'в счёте печатается основание-договор.' : 'основание-договор изменилось.')));
+        }
 
         return true;
+    }
+
+    /**
+     * Перевести запись с прежним отпечатком на нынешний, не пересчитывая основание:
+     * только если прежний отпечаток совпадает с записанным, то есть счёт с момента
+     * записи не менялся вовсе. Основание, время записи и перечень договоров остаются.
+     *
+     * @param ShopBill $fresh счёт, перечитанный из базы
+     * @param ShopBill|null $bill запись вызывающего: получает новое значение
+     * @return bool запись переведена
+     */
+    public static function upgrade(ShopBill $fresh, ShopBill $bill = null)
+    {
+        $record = static::recorded($fresh);
+        if (!$record || $record['v'] >= self::SIGNATURE_VERSION || $record['sig'] !== static::legacySignature($fresh)) {
+            return false;
+        }
+        $value = json_encode(['at' => $record['at'], 'sig' => static::signature($fresh), 'v' => self::SIGNATURE_VERSION, 'kind' => $record['kind'], 'rows' => $record['rows']],
+            JSON_UNESCAPED_UNICODE);
+        ShopBill::updateAll([self::COLUMN => $value], ['id' => (int)$fresh->id]);
+        foreach (array_filter([$fresh, $bill]) as $model) {
+            if ($model->hasAttribute(self::COLUMN)) {
+                $model->setAttribute(self::COLUMN, $value);
+                $model->setOldAttribute(self::COLUMN, $value);
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Запись в ленту счёта об изменении основания. Договоры в тексте не называются:
+     * ленту счёта читают и те, кому договор недоступен.
+     *
+     * @param ShopBill $bill
+     * @param string $text
+     */
+    public static function note(ShopBill $bill, $text)
+    {
+        $log = new \skeeks\cms\models\CmsLog();
+        $log->log_type = \skeeks\cms\models\CmsLog::LOG_TYPE_COMMENT;
+        $log->model_code = $bill->skeeksModelCode;
+        $log->model_id = (int)$bill->id;
+        $log->model_as_text = (string)$bill->asText;
+        $log->comment = $text;
+        $log->is_pinned = 0;
+        $log->save(false);
     }
 
     /**
@@ -672,7 +771,7 @@ class BillContracts
     protected static function write(ShopBill $bill, ShopBill $fresh, $signature)
     {
         $live = static::live($fresh);
-        $value = json_encode(['at' => time(), 'sig' => $signature, 'kind' => $live['kind'], 'rows' => $live['rows']], JSON_UNESCAPED_UNICODE);
+        $value = json_encode(['at' => time(), 'sig' => $signature, 'v' => self::SIGNATURE_VERSION, 'kind' => $live['kind'], 'rows' => $live['rows']], JSON_UNESCAPED_UNICODE);
         // Мимо save(): запись основания — не правка счёта сотрудником, в ленте «Изменение данных» её нет.
         ShopBill::updateAll([self::COLUMN => $value], ['id' => (int)$bill->id]);
         if ($bill->hasAttribute(self::COLUMN)) {

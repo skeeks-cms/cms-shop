@@ -394,13 +394,13 @@ try {
     $same->billItemsData = [$row('Строка 1'), $row('Строка 2')];
     $stand->check($same->save() && (string)ShopBill::findOne((int)$fixed->id)->contract_basis === $recordBefore && $basisNow($fixed) === 'Договор №БК-ФИКС от 01.06.2026',
         'правка счёта без изменения строк и услуг запись не пересчитывает ('.json_encode($same->errors, JSON_UNESCAPED_UNICODE).')');
+    // Д1-12 (п. 5, решение владельца 11.12.2026): строки без услуги — не состав, от которого зависит основание.
     $changed = ShopBill::findOne((int)$fixed->id);
     $changed->billItemsData = [$row('Строка 1'), $row('Строка 2'), $row('Строка 3')];
     $changed->amount = 3000;
-    $stand->check($changed->save() && $basisNow($fixed) === '' && BillContracts::recorded(ShopBill::findOne((int)$fixed->id))['kind'] === BillContracts::KIND_NONE,
-        'изменение строк счёта пересчитывает основание по текущему состоянию (договор расторгнут — основания нет)');
+    $stand->check($changed->save() && (string)ShopBill::findOne((int)$fixed->id)->contract_basis === $recordBefore && $basisNow($fixed) === 'Договор №БК-ФИКС от 01.06.2026',
+        'строка без услуги добавлена при расторгнутом договоре: записанное основание не пересчитано ('.json_encode($changed->errors, JSON_UNESCAPED_UNICODE).')');
     $db->createCommand()->update(CmsContract::tableName(), ['status' => CmsContract::STATUS_ACTIVE], ['id' => $cF->id])->execute();
-    $stand->check($basisNow($fixed) === '', 'договор снова действует: счёт остаётся с записанным (пустым) основанием');
     $withDeals = ShopBill::findOne((int)$fixed->id);
     $withDeals->deals = [$sF->id, $sF2->id];
     $stand->check($withDeals->save() && $basisNow($fixed) === 'Договор №БК-ФИКС от 01.06.2026', 'изменение услуг счёта пересчитывает основание');
@@ -413,6 +413,128 @@ try {
         && $basisNow($fixed) === 'Договор №БК-2 от 10.04.2026',
         'строке назначена услуга: основание пересчитано (договор этой строки; у остальных строк он теперь неизвестен)');
     $stand->check(!BillContracts::fix(ShopBill::findOne((int)$fixed->id)), 'повторный вызов без изменений запись не трогает');
+
+    // ---------------------------------------------------------------- Д1-12, п. 5: что пересчитывает запись
+    // Решение владельца 11.12.2026: автоматически — только смена клиента счёта, услуг счёта или услуги строки.
+    $cP = $signed($contract('БК-П5', ['contract_date' => '2026-08-01']));
+    $sP = $deal('Услуга п. 5', $cP);
+    $sP2 = $deal('Вторая услуга п. 5', $c2);
+    $kept = $issue([$sP], [$row('Работы за месяц'), $row('Доп. работы')]);
+    $textP = 'Договор №БК-П5 от 01.08.2026';
+    $rawOf = static fn(ShopBill $model): string => (string)ShopBill::findOne((int)$model->id)->contract_basis;
+    $autoNotes = static fn(ShopBill $model) => \skeeks\cms\models\CmsLog::find()->andWhere(['model_code' => $model->skeeksModelCode, 'model_id' => (int)$model->id])
+        ->andWhere(['like', 'comment', 'Основание счёта пересчитано'])->orderBy(['id' => SORT_ASC])->all();
+    $stand->check($basisNow($kept) === $textP && BillContracts::recorded($kept)['v'] === BillContracts::SIGNATURE_VERSION && !$autoNotes($kept),
+        'заготовка: счёт выставлен с основанием-договором, запись — с отпечатком новой версии, в ленте записи о пересчёте нет');
+    $rawP = $rawOf($kept);
+    $edit = static function (ShopBill $model, array $items, array $attributes = []) {
+        $one = ShopBill::findOne((int)$model->id);
+        $one->billItemsData = $items;
+        foreach ($attributes as $name => $value) {
+            $one->{$name} = $value;
+        }
+        if (!$one->save()) {
+            throw new RuntimeException('bill edit: '.json_encode($one->errors, JSON_UNESCAPED_UNICODE));
+        }
+    };
+    foreach ([
+        'расторжения' => ['status' => CmsContract::STATUS_TERMINATED, 'terminated_at' => $today],
+        'отказа с прошедшей датой прекращения' => ['status' => CmsContract::STATUS_REFUSAL, 'ends_at_planned' => $today - $day],
+        'замены другим договором' => ['replaced_end_at' => $today - $day],
+    ] as $what => $change) {
+        $db->createCommand()->update(CmsContract::tableName(), $change, ['id' => $cP->id])->execute();
+        $stand->check(!BillContracts::isBasis(CmsContract::findOne((int)$cP->id)), 'заготовка: после '.$what.' договор — не основание');
+        $edit($kept, [$row('Работы за месяц (исправлена опечатка)'), $row('Доп. работы')]);
+        $stand->check($rawOf($kept) === $rawP && $basisNow($kept) === $textP, 'после '.$what.' договора: правка названия строки основание не меняет');
+        $edit($kept, [['price' => 1500, 'amount' => 3000, 'quantity' => 2] + $row('Работы за месяц'), $row('Доп. работы')], ['amount' => 4000]);
+        $stand->check($rawOf($kept) === $rawP && $basisNow($kept) === $textP, 'после '.$what.' договора: правка цены, количества и суммы основание не меняет');
+        $edit($kept, [$row('Работы за месяц'), $row('Доп. работы'), $row('Строка без услуги')], ['amount' => 3000]);
+        $edit($kept, [$row('Работы за месяц'), $row('Доп. работы')], ['amount' => 2000]);
+        $stand->check($rawOf($kept) === $rawP && $basisNow($kept) === $textP && !$autoNotes($kept),
+            'после '.$what.' договора: строка без услуги добавлена и удалена — основание прежнее, записи в ленте нет');
+        $db->createCommand()->update(CmsContract::tableName(), $was, ['id' => $cP->id])->execute();
+    }
+    // Услуга строки — то, от чего основание зависит: пересчёт и запись в ленту счёта.
+    $db->createCommand()->update(CmsContract::tableName(), ['status' => CmsContract::STATUS_TERMINATED, 'terminated_at' => $today], ['id' => $cP->id])->execute();
+    $edit($kept, [$row('Работы за месяц', $sP), $row('Доп. работы')]);
+    $notes = $autoNotes($kept);
+    $stand->check($basisNow($kept) === '' && BillContracts::recorded(ShopBill::findOne((int)$kept->id))['kind'] === BillContracts::KIND_NONE && count($notes) === 1
+        && mb_strpos($notes[0]->comment, 'основание-договор больше не печатается') !== false && mb_strpos($notes[0]->comment, 'БК-П5') === false,
+        'строке назначена услуга (договор расторгнут): основание пересчитано, в ленте счёта запись без номера договора');
+    $edit($kept, [$row('Работы за месяц, уточнено', $sP), $row('Доп. работы')]);
+    $stand->check(count($autoNotes($kept)) === 1 && $basisNow($kept) === '', 'дальнейшая правка названия той же строки ничего не пересчитывает и не пишет');
+    $db->createCommand()->update(CmsContract::tableName(), $was, ['id' => $cP->id])->execute();
+    // Пересчёт, давший то же основание, записи не пишет.
+    $edit($kept, [$row('Работы за месяц'), $row('Доп. работы')]);
+    $notes = $autoNotes($kept);
+    $stand->check($basisNow($kept) === $textP && count($notes) === 2 && mb_strpos($notes[1]->comment, 'в счёте печатается основание-договор') !== false
+        && mb_strpos($notes[1]->comment, 'БК-П5') === false, 'услуга со строки снята (договор снова действует): основание пересчитано, запись в ленте');
+    $edit($kept, [$row('Работы за месяц', $sP), $row('Доп. работы', $sP)]);
+    $stand->check($basisNow($kept) === $textP && count($autoNotes($kept)) === 2, 'услуги строк изменены, основание вышло тем же: записи в ленте нет');
+    // Услуги счёта.
+    $withService = ShopBill::findOne((int)$kept->id);
+    $withService->deals = [$sP->id, $sP2->id];
+    $withService->billItemsData = [$row('Работы за месяц', $sP), $row('Доп. работы', $sP2)];
+    $stand->check($withService->save() && BillContracts::recorded(ShopBill::findOne((int)$kept->id))['kind'] === BillContracts::KIND_MANY && count($autoNotes($kept)) === 3
+        && mb_strpos($autoNotes($kept)[2]->comment, 'основание-договор изменилось') !== false && mb_strpos($autoNotes($kept)[2]->comment, 'БК-') === false,
+        'услуги счёта изменены: основание пересчитано (два договора), запись в ленте без номеров');
+    // Клиент счёта.
+    $otherClient = $stand->company('п. 5, другой клиент');
+    $moved = ShopBill::findOne((int)$kept->id);
+    $moved->cms_company_id = (int)$otherClient->id;
+    $moved->save(false);
+    $stand->check($basisNow($kept) === '' && count($autoNotes($kept)) === 4, 'клиент счёта сменён: основание пересчитано (услуги прежнего клиента договора не дают), запись в ленте');
+
+    // Счёт с прежним отпечатком (записан до этой правки: без версии, в отпечатке названия и цены строк).
+    $legacySig = static function (ShopBill $model): string {
+        $fresh = ShopBill::findOne((int)$model->id);
+        $items = [];
+        foreach ((array)$fresh->billItems as $item) {
+            $items[] = [(int)$item->cms_deal_id, (int)$item->shop_product_id, trim((string)$item->name), (float)$item->quantity, round((float)$item->price, 4), round((float)$item->amount, 4)];
+        }
+        $deals = array_map('intval', \yii\helpers\ArrayHelper::getColumn((array)$fresh->deals, 'id'));
+        sort($deals);
+
+        return md5(json_encode([(int)$fresh->cms_company_id, (int)$fresh->cms_user_id, $deals, $items]));
+    };
+    $toLegacy = static function (ShopBill $model, ?string $sig = null) use ($db, $legacySig) {
+        $data = json_decode((string)ShopBill::findOne((int)$model->id)->contract_basis, true);
+        unset($data['v']);
+        $data['sig'] = $sig ?? $legacySig($model);
+        $db->createCommand()->update('shop_bill', ['contract_basis' => json_encode($data, JSON_UNESCAPED_UNICODE)], ['id' => $model->id])->execute();
+    };
+    $old = $issue([$sP], [$row('Старая строка'), $row('Ещё строка')]);
+    $toLegacy($old);
+    $stand->check(BillContracts::recorded(ShopBill::findOne((int)$old->id))['v'] === 1 && $basisNow($old) === $textP, 'заготовка: запись с прежним отпечатком (без версии)');
+    $db->createCommand()->update(CmsContract::tableName(), ['status' => CmsContract::STATUS_TERMINATED, 'terminated_at' => $today], ['id' => $cP->id])->execute();
+    $atBefore = BillContracts::recorded(ShopBill::findOne((int)$old->id))['at'];
+    $touch = ShopBill::findOne((int)$old->id);
+    $touch->description = 'Старый счёт, правка описания';
+    $record = $touch->save() ? BillContracts::recorded(ShopBill::findOne((int)$old->id)) : null;
+    $stand->check($record && $record['v'] === BillContracts::SIGNATURE_VERSION && $record['at'] === $atBefore && $record['rows'][0]['number'] === 'БК-П5' && $basisNow($old) === $textP
+        && !$autoNotes($old), 'прежний отпечаток: первое сохранение без смены клиента и услуг основание не пересчитывает — отпечаток переведён на новую версию');
+    $edit($old, [$row('Старая строка, исправлено'), ['price' => 700, 'amount' => 700] + $row('Ещё строка')], ['amount' => 1700]);
+    $stand->check($basisNow($old) === $textP && !$autoNotes($old), 'после перевода: правка названия и цены строки основание не меняет');
+    // Миграция переводит такие записи заранее — до первой правки строк.
+    $byMigration = $issue([$sP], [$row('Счёт для миграции')]);
+    $db->createCommand()->update(CmsContract::tableName(), $was, ['id' => $cP->id])->execute();
+    BillContracts::refresh(ShopBill::findOne((int)$byMigration->id));
+    $pending = $issue([$sP], [$row('Счёт с изменением, не учтённым прежним правилом')]);
+    $toLegacy($byMigration);
+    $toLegacy($pending, md5('состав изменён, пересчёта ещё не было'));
+    $db->createCommand()->update(CmsContract::tableName(), ['status' => CmsContract::STATUS_TERMINATED, 'terminated_at' => $today], ['id' => $cP->id])->execute();
+    require_once Yii::getAlias('@skeeks/cms/shop/migrations/m261211_160000__update_shop_bill__contract_basis_signature.php');
+    $upgrade = new m261211_160000__update_shop_bill__contract_basis_signature(['db' => $db, 'compact' => true]);
+    $upgrade->safeUp();
+    $upgrade->safeUp();
+    $stand->check(BillContracts::recorded(ShopBill::findOne((int)$byMigration->id))['v'] === BillContracts::SIGNATURE_VERSION && $basisNow($byMigration) === $textP
+        && BillContracts::recorded(ShopBill::findOne((int)$pending->id))['v'] === 1, 'миграция: запись с совпавшим прежним отпечатком переведена без пересчёта, с несовпавшим — оставлена (повтор ничего не меняет)');
+    $edit($byMigration, [$row('Счёт для миграции, исправлена опечатка')]);
+    $stand->check($basisNow($byMigration) === $textP && !$autoNotes($byMigration), 'после миграции: первая же правка названия строки основание не меняет');
+    $edit($pending, [$row('Счёт с изменением, не учтённым прежним правилом')]);
+    $stand->check($basisNow($pending) === '' && BillContracts::recorded(ShopBill::findOne((int)$pending->id))['v'] === BillContracts::SIGNATURE_VERSION,
+        'прежний отпечаток не совпал (состав менялся ещё по прежнему правилу): пересчёт, как и было бы до правки');
+    $db->createCommand()->update(CmsContract::tableName(), $was, ['id' => $cP->id])->execute();
 
     // Счёт, выставленный до подписания договора, остаётся с основанием «счёт»; «Обновить основание» пересчитывает.
     $cLate = $contract('БК-ПОЗЖЕ', ['contract_date' => '2026-07-01']);
