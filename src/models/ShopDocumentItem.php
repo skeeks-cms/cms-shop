@@ -99,9 +99,25 @@ class ShopDocumentItem extends \skeeks\cms\base\ActiveRecord
             [['shop_document_id'], 'exist', 'skipOnError' => true, 'targetClass' => ShopDocument::class, 'targetAttribute' => ['shop_document_id' => 'id']],
             [['shop_product_id'], 'exist', 'skipOnError' => true, 'targetClass' => ShopProduct::class, 'targetAttribute' => ['shop_product_id' => 'id']],
             [['source_shop_bill_id'], 'exist', 'skipOnError' => true, 'targetClass' => ShopBill::class, 'targetAttribute' => ['source_shop_bill_id' => 'id']],
+            // Счёт-источник строки — счёт клиента документа (документ и его счета одного клиента).
+            [['source_shop_bill_id'], 'validateSourceBill'],
             [['source_shop_bill_item_id'], 'exist', 'skipOnError' => true, 'targetClass' => ShopBillItem::class, 'targetAttribute' => ['source_shop_bill_item_id' => 'id']],
             [['currency_code'], 'exist', 'skipOnError' => true, 'targetClass' => MoneyCurrency::class, 'targetAttribute' => ['currency_code' => 'code']],
         ];
+    }
+
+    public function validateSourceBill($attribute)
+    {
+        if (!$this->isNewRecord && !$this->isAttributeChanged($attribute, false)) {
+            return;
+        }
+        $document = $this->shop_document_id ? ShopDocument::findOne((int)$this->shop_document_id) : null;
+        if (!$document || (!$document->cms_company_id && !$document->cms_user_id)) {
+            return;
+        }
+        if (!\skeeks\cms\shop\contract\BillContracts::billOfClient(ShopBill::findOne((int)$this->{$attribute}), $document)) {
+            $this->addError($attribute, ShopDocument::BILL_CLIENT_ERROR);
+        }
     }
 
     public function attributeLabels()

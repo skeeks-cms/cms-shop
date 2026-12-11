@@ -448,6 +448,91 @@ try {
     $stand->check($card['text'] === 'Договор №БК-ПОЗЖЕ от 01.07.2026' && $card['hidden'] === 0 && $hiddenCard['text'] === '' && $hiddenCard['hidden'] === 1 && $hiddenCard['total'] === 1,
         'карточка счёта: администратору основание названо, сотруднику без доступа к договору — нет');
 
+    // ---------------------------------------------------------------- Д1-11, Б6: документ и его счета — одного клиента
+    $c6 = $signed($contract('БК-Б6', ['contract_date' => '2026-09-01']));
+    $s6 = $deal('Услуга для проверки клиента документа', $c6);
+    $bill6 = $issue([$s6], [$row('Строка')]);
+    $stand->check(BillContracts::billText($bill6) === 'Договор №БК-Б6 от 01.09.2026', 'заготовка: счёт компании А с записанным основанием');
+    $otherClient = $stand->company('документ другого клиента');
+    $otherBuyer = $stand->contractor(['name' => 'ООО «Другой клиент документа»'], $otherClient);
+    // A mixed link that is already in the database (older data): the basis is not taken from the bill of another client.
+    $mixed6 = $document($bill6, ShopDocument::TYPE_UPD);
+    $data = (array)$mixed6->document_data;
+    $data['upd']['base_document_name'] = $data['upd']['base_document_number'] = $data['upd']['base_document_date'] = '';
+    unset($data['upd']['base_documents']);
+    $db->createCommand()->update('shop_document', ['cms_company_id' => $otherClient->id, 'document_data' => json_encode($data, JSON_UNESCAPED_UNICODE)], ['id' => $mixed6->id])->execute();
+    $mixed6 = ShopDocument::findOne((int)$mixed6->id);
+    $base = $mixed6->resolvedBaseDocument('upd');
+    $basis6 = BillContracts::documentBasis($mixed6);
+    $stand->check(count($mixed6->bills) === 1 && BillContracts::documentBills($mixed6) === [] && $basis6['kind'] === BillContracts::KIND_NONE && $basis6['rows'] === []
+        && mb_strpos(json_encode($base, JSON_UNESCAPED_UNICODE), 'БК-Б6') === false && $base['number'] !== (string)$bill6->id && $mixed6->contractBasisText() === ''
+        && BillContracts::documentRows($mixed6) === [] && BillContracts::visible($mixed6) === [],
+        'Б6: документ компании Б со счётом компании А в связях — основание из чужого счёта не берётся, чужой счёт запасным основанием не называется');
+    $xml6 = mb_convert_encoding((new FnsUpdXmlGenerator($mixed6))->generate(), 'UTF-8', 'Windows-1251');
+    $stand->check(mb_strpos($xml6, 'БК-Б6') === false && mb_strpos($updPrint($mixed6), 'БК-Б6') === false && mb_strpos($act($mixed6), 'БК-Б6') === false,
+        'Б6: печать и XML такого документа договор другой компании не называют');
+    // A new link of that kind is refused: the field «Счета», the source bill of a row, a row saved on its own.
+    $newDoc = static function () use ($otherClient, $otherBuyer, $seller): ShopDocument {
+        $model = new ShopDocument();
+        $model->type = ShopDocument::TYPE_UPD;
+        $model->cms_company_id = $otherClient->id;
+        $model->currency_code = 'RUB';
+        $model->seller_contractor_id = $seller ? $seller->id : null;
+        $model->buyer_contractor_id = $otherBuyer->id;
+
+        return $model;
+    };
+    $linking = $newDoc();
+    $linking->bills = [(int)$bill6->id];
+    $stand->check(!$linking->validate() && $linking->getFirstError('bills') === ShopDocument::BILL_CLIENT_ERROR
+        && mb_strpos(json_encode($linking->errors, JSON_UNESCAPED_UNICODE), (string)$company->name) === false, 'Б6: новый документ компании Б со счётом компании А в поле «Счета» не проходит проверку');
+    $byRow = $newDoc();
+    $byRow->documentItemsData = [['name' => 'Строка', 'price' => 1000, 'quantity' => 1, 'source_shop_bill_id' => (int)$bill6->id]];
+    $stand->check(!$byRow->validate() && $byRow->getFirstError('documentItemsData') === ShopDocument::BILL_CLIENT_ERROR, 'Б6: строка документа со счётом-источником другого клиента — отказ');
+    $ownDoc = $newDoc();
+    $ownDoc->cms_company_id = $company->id;
+    $ownDoc->buyer_contractor_id = $buyer->id;
+    $ownDoc->bills = [(int)$bill6->id];
+    $ownDoc->validate();
+    $stand->check(!$ownDoc->hasErrors('bills') && !$ownDoc->hasErrors('documentItemsData'), 'Б6: счёт своего клиента связывается как раньше ('.json_encode($ownDoc->errors, JSON_UNESCAPED_UNICODE).')');
+    $item6 = new \skeeks\cms\shop\models\ShopDocumentItem(['shop_document_id' => (int)$mixed6->id, 'name' => 'Строка', 'price' => 1000, 'amount' => 1000, 'quantity' => 1,
+        'source_shop_bill_id' => (int)$bill6->id]);
+    $stand->check(!$item6->validate(['source_shop_bill_id']) && $item6->getFirstError('source_shop_bill_id') === ShopDocument::BILL_CLIENT_ERROR,
+        'Б6: строка документа сама не принимает счёт-источник другого клиента');
+    // The existing mixed link is not repaired and does not block the document: it is saved as before.
+    $mixed6->comment_after = 'правка документа со старой смешанной связью';
+    $stand->check($mixed6->save() && count(ShopDocument::findOne((int)$mixed6->id)->bills) === 1, 'Б6: документ с прежней смешанной связью сохраняется, связь не удаляется ('.json_encode($mixed6->errors, JSON_UNESCAPED_UNICODE).')');
+
+    // ---------------------------------------------------------------- Д1-11, Б1: основание в данных документа — по видимости договора
+    $upd1 = $document($bill6, ShopDocument::TYPE_UPD);
+    [$forAdmin, $hiddenForAdmin] = BillContracts::documentDataFor($upd1, $upd1->document_data);
+    [$forWorker, $hiddenForWorker] = BillContracts::documentDataFor($upd1, $upd1->document_data, $stand->worker);
+    $stand->check(!$hiddenForAdmin && $forAdmin['upd']['base_document_number'] === 'БК-Б6' && mb_strpos(json_encode($forAdmin, JSON_UNESCAPED_UNICODE), 'БК-Б6') !== false,
+        'Б1: сотруднику, который видит договор, основание в данных документа отдаётся целиком');
+    $stand->check($hiddenForWorker && mb_strpos(json_encode($forWorker, JSON_UNESCAPED_UNICODE), 'БК-Б6') === false && mb_strpos(json_encode($forWorker, JSON_UNESCAPED_UNICODE), '2026-09-01') === false
+        && $forWorker['upd']['base_document_name'] === 'Договор' && $forWorker['upd']['consignee'] === $forAdmin['upd']['consignee'],
+        'Б1: сотруднику без доступа к договору номер и дата основания (УПД и накладная) не называются, остальные данные документа на месте');
+    $many1 = $document($issue([$s6, $deal('Вторая услуга Б1', $c2)], [$row('Строка 1', $s6), $row('Строка 2')]), ShopDocument::TYPE_UPD);
+    [$manyWorker, $manyHidden] = BillContracts::documentDataFor($many1, $many1->document_data, $stand->worker);
+    $stand->check(!empty($many1->document_data['upd']['base_documents']) && $manyHidden && ($manyWorker['upd']['base_documents'] ?? []) === []
+        && mb_strpos(json_encode($manyWorker, JSON_UNESCAPED_UNICODE), 'БК-Б6') === false, 'Б1: перечень договоров-оснований скрыт так же');
+    [$guestData, $guestHidden] = [null, null];
+    $stand->actAs(null);
+    [$guestData, $guestHidden] = BillContracts::documentDataFor($upd1, $upd1->document_data);
+    $stand->actAs($stand->admin);
+    $stand->check($guestHidden && mb_strpos(json_encode($guestData, JSON_UNESCAPED_UNICODE), 'БК-Б6') === false, 'Б1: без сотрудника основание не называется');
+    $stand->check(mb_strpos($updPrint($upd1), 'Договор №БК-Б6 от 01.09.2026') !== false, 'Б1: печать документа договор печатает, как и раньше');
+    // A form that does not send the basis (it is hidden from its employee) keeps the stored one.
+    $kept = ShopDocument::findOne((int)$upd1->id);
+    $posted = (array)$kept->document_data;
+    unset($posted['upd']['base_document_name'], $posted['upd']['base_document_number'], $posted['upd']['base_document_date'], $posted['waybill']['base_document']);
+    $kept->document_data = $posted;
+    $kept->comment_after = 'правка без полей основания';
+    $kept->save();
+    $kept = ShopDocument::findOne((int)$upd1->id);
+    $stand->check($kept->document_data['upd']['base_document_number'] === 'БК-Б6' && $kept->document_data['upd']['base_document_date'] === '2026-09-01'
+        && $kept->document_data['waybill']['base_document'] === 'Договор №БК-Б6 от 01.09.2026', 'Б1: сохранение формы без полей основания записанное основание не стирает');
+
     // ---------------------------------------------------------------- ядро без колонки
     $old = ShopBill::findOne((int)$one->id);
     $old->populateRelation('deals', [BillContractLegacyDeal::findOne((int)$s1->id)]);

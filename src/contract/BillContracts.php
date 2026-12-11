@@ -108,7 +108,39 @@ class BillContracts
     }
 
     /**
-     * @param object $owned  услуга или договор: cms_company_id, cms_user_id
+     * Счёт принадлежит клиенту документа: основание документа берётся только из его
+     * счетов. Счёт другой компании, оказавшийся в связях документа, основания не даёт —
+     * иначе в документ одной компании попал бы договор другой.
+     *
+     * @param ShopBill|null $bill
+     * @param ShopDocument $document
+     * @return bool
+     */
+    public static function billOfClient($bill, $document)
+    {
+        return $bill && static::sameClient($bill, $document);
+    }
+
+    /**
+     * Счета документа, которые относятся к его клиенту.
+     *
+     * @param ShopDocument $document
+     * @return ShopBill[]
+     */
+    public static function documentBills(ShopDocument $document)
+    {
+        $bills = [];
+        foreach ((array)$document->bills as $bill) {
+            if (static::billOfClient($bill, $document)) {
+                $bills[] = $bill;
+            }
+        }
+
+        return $bills;
+    }
+
+    /**
+     * @param object $owned  услуга, договор или счёт: cms_company_id, cms_user_id
      * @param object $record счёт или документ
      * @return bool
      */
@@ -130,11 +162,14 @@ class BillContracts
     public static function documentRows(ShopDocument $document)
     {
         $rows = [];
-        $bills = (array)$document->bills;
+        // Только счета клиента документа. Документ, у которого есть счета, но все чужие,
+        // строк не имеет: к его услугам такой документ не откатывается.
+        $linked = (array)$document->bills;
+        $bills = static::documentBills($document);
         foreach ($bills as $bill) {
             $rows = array_merge($rows, static::rows($bill));
         }
-        if (!$bills) {
+        if (!$linked) {
             $deals = [];
             foreach ((array)$document->deals as $deal) {
                 if (static::dealOfClient($deal, $document)) {
@@ -408,8 +443,7 @@ class BillContracts
      */
     public static function documentBasis(ShopDocument $document)
     {
-        $bills = (array)$document->bills;
-        if (!$bills) {
+        if (!(array)$document->bills) {
             $rows = static::documentRows($document);
             $base = [];
             foreach (static::basis($rows) as $id => $contract) {
@@ -421,7 +455,8 @@ class BillContracts
 
         $base = [];
         $allOne = true;
-        foreach ($bills as $bill) {
+        // Счёт другого клиента в связях документа основания не даёт (billOfClient()).
+        foreach (static::documentBills($document) as $bill) {
             $basis = static::billBasis($bill);
             $allOne = $allOne && $basis['kind'] === self::KIND_ONE;
             foreach ($basis['rows'] as $row) {
@@ -547,6 +582,86 @@ class BillContracts
         $result['text'] = static::text($visible);
 
         return $result;
+    }
+
+    /**
+     * Договоры, к которым относится документ: записанные основанием в его счетах и
+     * нынешние договоры услуг его строк. По ним решается, можно ли сотруднику показать
+     * основание, сохранённое в данных документа.
+     *
+     * @param ShopDocument $document
+     * @return int[]
+     */
+    public static function documentContractIds(ShopDocument $document)
+    {
+        $ids = [];
+        foreach (static::documentBills($document) as $bill) {
+            foreach (static::billBasis($bill)['rows'] as $row) {
+                if ($row['id']) {
+                    $ids[(int)$row['id']] = (int)$row['id'];
+                }
+            }
+        }
+        foreach (static::documentRows($document) as $row) {
+            if ($row['contract']) {
+                $ids[(int)$row['contract']->id] = (int)$row['contract']->id;
+            }
+        }
+
+        return array_values($ids);
+    }
+
+    /**
+     * Данные документа для выдачи сотруднику (API): основание-договор, сохранённое в
+     * документе (`upd.base_document_number/date`, перечень `base_documents`, строка
+     * `waybill.base_document`), отдаётся по тому же правилу, что основание счёта —
+     * сотруднику, который не видит хотя бы один договор документа, оно не называется
+     * (вид «Договор» остаётся, номер и дата убираются, `contract_basis_hidden` = true).
+     * Печать и XML этим не пользуются: в них договор печатается.
+     *
+     * @param ShopDocument $document
+     * @param mixed $documentData значение `document_data` документа
+     * @param \skeeks\cms\models\User|null $user по умолчанию — текущий сотрудник
+     * @return array [данные для выдачи, скрыто ли основание]
+     */
+    public static function documentDataFor(ShopDocument $document, $documentData, $user = null)
+    {
+        if (!is_array($documentData) || !class_exists(self::CONTRACT_CLASS)) {
+            return [$documentData, false];
+        }
+        $ids = static::documentContractIds($document);
+        if (!$ids) {
+            return [$documentData, false];
+        }
+        $class = self::CONTRACT_CLASS;
+        $guest = $user === null && (!\Yii::$app->has('user') || \Yii::$app->user->isGuest);
+        $seen = $guest ? 0 : (int)$class::find()->forManager($user)->andWhere([$class::tableName().'.id' => $ids])->count();
+        if ($seen === count($ids)) {
+            return [$documentData, false];
+        }
+        $hidden = false;
+        foreach ($documentData as $section => $values) {
+            if (!is_array($values)) {
+                continue;
+            }
+            if (!empty($values['base_documents'])) {
+                $documentData[$section]['base_documents'] = [];
+                $hidden = true;
+            }
+            if (mb_stripos(trim((string)ArrayHelper::getValue($values, 'base_document_name')), self::BASE_NAME) === 0
+                && (trim((string)ArrayHelper::getValue($values, 'base_document_number')) !== '' || trim((string)ArrayHelper::getValue($values, 'base_document_date')) !== '')) {
+                $documentData[$section]['base_document_number'] = '';
+                $documentData[$section]['base_document_date'] = '';
+                $hidden = true;
+            }
+            // Основание одной строкой (накладная): «Договор №… от …».
+            if (isset($values['base_document']) && is_string($values['base_document']) && mb_stripos($values['base_document'], self::BASE_NAME.' №') !== false) {
+                $documentData[$section]['base_document'] = '';
+                $hidden = true;
+            }
+        }
+
+        return [$documentData, $hidden];
     }
 
     /**

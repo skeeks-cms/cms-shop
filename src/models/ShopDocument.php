@@ -205,6 +205,8 @@ class ShopDocument extends \skeeks\cms\base\ActiveRecord
             [['issued_at'], 'default', 'value' => strtotime('today')],
             [['documentItemsData'], 'safe'],
             [['bills', 'deals'], 'safe'],
+            // Документ и его счета — одного клиента: новая связь со счётом другого клиента не записывается.
+            [['bills'], 'validateBillsClient', 'skipOnEmpty' => false],
 
             [
                 [
@@ -757,7 +759,8 @@ class ShopDocument extends \skeeks\cms\base\ActiveRecord
             return array_merge($documents[0], ['additionalInfo' => $additionalInfo, 'documents' => []]);
         }
 
-        $bills = $this->bills;
+        // Запасной выбор — счёт клиента документа; счёт другого клиента основанием не называется.
+        $bills = BillContracts::documentBills($this);
         $bill = $bills ? reset($bills) : null;
         if ($bill) {
             return [
@@ -889,6 +892,25 @@ class ShopDocument extends \skeeks\cms\base\ActiveRecord
     public function normalizeDocumentData($event = null)
     {
         $data = (array)$this->document_data;
+
+        // Основание, которого форма не прислала вовсе: сотруднику, который не видит договор
+        // документа, поля основания не показываются (номер договора в форме не называется), и
+        // сохранение такой формы основание не стирает — оно остаётся прежним.
+        if (!$this->isNewRecord) {
+            $old = $this->getOldAttribute('document_data');
+            $old = is_string($old) ? json_decode($old, true) : $old;
+            foreach (['upd' => ['base_document_name', 'base_document_number', 'base_document_date'], 'waybill' => ['base_document']] as $sectionName => $keys) {
+                if (!is_array(ArrayHelper::getValue($data, $sectionName)) || array_intersect_key(array_flip($keys), $data[$sectionName])) {
+                    continue;
+                }
+                foreach ($keys as $key) {
+                    $kept = ArrayHelper::getValue((array)$old, [$sectionName, $key]);
+                    if ($kept !== null) {
+                        $data[$sectionName][$key] = $kept;
+                    }
+                }
+            }
+        }
 
         foreach (['upd', 'invoice_facture'] as $sectionName) {
             $section = (array)ArrayHelper::getValue($data, $sectionName, []);
@@ -1252,6 +1274,58 @@ class ShopDocument extends \skeeks\cms\base\ActiveRecord
 
             if (!$item->save()) {
                 throw new \yii\base\Exception('Не удалось сохранить позицию документа: '.print_r($item->errors, true));
+            }
+        }
+    }
+
+    /** Счёт, названный документом или его строкой, принадлежит другому клиенту (счёт не называется). */
+    const BILL_CLIENT_ERROR = 'Счёт не относится к клиенту этого документа.';
+
+    /**
+     * Счета, которые этот документ собирается связать с собой сейчас (поле «Счета» и
+     * счета-источники строк), кроме уже связанных: прежние связи не проверяются и не
+     * чинятся — основание из чужого счёта и так не берётся (BillContracts::billOfClient()).
+     *
+     * @return ShopBill[]
+     */
+    protected function newLinkedBills()
+    {
+        $bills = [];
+        foreach ((array)$this->bills as $bill) {
+            if ($bill instanceof ShopBill) {
+                $bills[(int)$bill->id] = $bill;
+            }
+        }
+        if ($this->documentItemsData !== null) {
+            $ids = [];
+            foreach ((array)$this->documentItemsData as $row) {
+                if ($id = (int)ArrayHelper::getValue($row, 'source_shop_bill_id')) {
+                    $ids[$id] = $id;
+                }
+            }
+            foreach ($ids ? ShopBill::findAll(array_diff($ids, array_keys($bills))) : [] as $bill) {
+                $bills[(int)$bill->id] = $bill;
+            }
+        }
+        if (!$this->isNewRecord && $bills) {
+            $stored = ShopDocument2bill::find()->select('shop_bill_id')->andWhere(['shop_document_id' => (int)$this->id])->column();
+            $bills = array_diff_key($bills, array_flip(array_map('intval', $stored)));
+        }
+
+        return $bills;
+    }
+
+    public function validateBillsClient($attribute)
+    {
+        // Документ без клиента сравнить не с чем: его счета основания не дают.
+        if (!$this->cms_company_id && !$this->cms_user_id) {
+            return;
+        }
+        foreach ($this->newLinkedBills() as $bill) {
+            if (!BillContracts::billOfClient($bill, $this)) {
+                $this->addError($this->documentItemsData !== null ? 'documentItemsData' : $attribute, self::BILL_CLIENT_ERROR);
+
+                return;
             }
         }
     }

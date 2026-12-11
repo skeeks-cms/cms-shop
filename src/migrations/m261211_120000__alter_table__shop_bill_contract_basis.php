@@ -23,6 +23,13 @@ class m261211_120000__alter_table__shop_bill_contract_basis extends Migration
     {
         $table = '{{%shop_bill}}';
         if ($this->db->getTableSchema($table, true)->getColumn('contract_basis')) {
+            // Запись — то, что напечатано в выставленных счетах: без неё основание снова считалось бы по
+            // текущему состоянию договоров, и повторный up её не вернёт.
+            $recorded = (int)(new \yii\db\Query())->from($table)->where(['not', ['contract_basis' => null]])->count('*', $this->db);
+            if ($recorded) {
+                throw new \yii\base\Exception('Откат невозможен: он безвозвратно удалит основание, записанное в выставленных счетах ('.$recorded
+                    .'). Схема не изменена. Снимите дамп базы; если запись действительно не нужна, очистите колонку вручную и повторите откат.');
+            }
             $this->dropColumn($table, 'contract_basis');
         }
     }
