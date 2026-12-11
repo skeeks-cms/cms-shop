@@ -889,9 +889,157 @@ class ShopDocument extends \skeeks\cms\base\ActiveRecord
         return implode("\n", $items);
     }
 
+    /**
+     * Служебные источники основания (contract\BillContracts::SOURCE_KEY) — id договоров,
+     * которые сотруднику могут быть недоступны: в выдачу записи (toArray(), API) не попадают.
+     */
+    public function fields()
+    {
+        $fields = parent::fields();
+        $fields['document_data'] = static function (self $model) {
+            $data = $model->document_data;
+            if (is_array($data)) {
+                unset($data[BillContracts::SOURCE_KEY]);
+            }
+
+            return $data;
+        };
+
+        return $fields;
+    }
+
+    /**
+     * Счета клиента документа, с которыми он связан или собирается связаться: поле «Счета»
+     * (модели или id), счета-источники строк, а у сохранённого документа — и прежние связи.
+     *
+     * @return ShopBill[] id => счёт
+     */
+    public function clientBills()
+    {
+        $ids = [];
+        $bills = [];
+        foreach ((array)$this->bills as $bill) {
+            if ($bill instanceof ShopBill) {
+                $bills[(int)$bill->id] = $bill;
+            } elseif ((int)$bill) {
+                $ids[(int)$bill] = (int)$bill;
+            }
+        }
+        foreach ((array)$this->documentItemsData as $row) {
+            if ($id = (int)ArrayHelper::getValue($row, 'source_shop_bill_id')) {
+                $ids[$id] = $id;
+            }
+        }
+        foreach ($ids ? ShopBill::findAll(array_diff($ids, array_keys($bills))) : [] as $bill) {
+            $bills[(int)$bill->id] = $bill;
+        }
+
+        return array_filter($bills, function ($bill) {
+            return BillContracts::billOfClient($bill, $this);
+        });
+    }
+
+    /** Клиент сохранённого документа меняется этим сохранением (компания или человек). */
+    protected function clientChanged()
+    {
+        if ($this->isNewRecord) {
+            return false;
+        }
+        foreach (['cms_company_id', 'cms_user_id'] as $attribute) {
+            if ((int)$this->{$attribute} !== (int)$this->getOldAttribute($attribute)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Основание и его источники при сохранении (шаг Д1-13).
+     *
+     * - Источники из запроса не принимаются: у сохранённого документа остаются прежние, у
+     *   нового определяются здесь — договоры его счетов (услуг), чьи номер и дата записаны
+     *   основанием; то, что не нашлось среди них, введено вручную.
+     * - Новый документ из счёта, форма которого основание не прислала (оно скрыто от
+     *   сотрудника), получает основание своих счетов.
+     * - Клиент документа сменился: основание-договор прежнего клиента не остаётся —
+     *   очищается и дальше считается по услугам нового клиента.
+     *
+     * @param array $data данные документа после разбора запроса
+     * @param bool $basisSent запрос прислал поля основания УПД
+     * @return array
+     */
+    protected function withBasisSource(array $data, $basisSent = true)
+    {
+        unset($data[BillContracts::SOURCE_KEY]);
+        if (!$this->isNewRecord) {
+            $source = BillContracts::documentSource($this, $this->getOldAttribute('document_data'));
+            if ($this->clientChanged()) {
+                $data = BillContracts::withoutContractBasis($data);
+                foreach ($data as $section => $values) {
+                    if (is_array($values) && mb_stripos(trim((string)ArrayHelper::getValue($values, 'base_document_name')), BillContracts::BASE_NAME) === 0) {
+                        $data[$section]['base_document_name'] = '';
+                    }
+                }
+                $source = ['ids' => []];
+            }
+            if ($source !== null) {
+                $data[BillContracts::SOURCE_KEY] = $source;
+            }
+
+            return $data;
+        }
+
+        $bills = $this->clientBills();
+        if ($bills && !$basisSent && is_array(ArrayHelper::getValue($data, 'upd'))) {
+            $rows = [];
+            $allOne = true;
+            foreach ($bills as $bill) {
+                $basis = BillContracts::billBasis($bill);
+                $allOne = $allOne && $basis['kind'] === BillContracts::KIND_ONE;
+                foreach ($basis['rows'] as $row) {
+                    $rows[$row['id'] ? 'id'.$row['id'] : $row['name'].'|'.$row['number'].'|'.$row['date']] = $row;
+                }
+            }
+            $rows = static::normalizeBaseDocuments(array_values($rows));
+            $first = reset($bills);
+            $base = $allOne && count($rows) == 1 ? $rows[0] : ['name' => 'Счет', 'number' => (string)$first->id, 'date' => date('Y-m-d', (int)$first->created_at)];
+            $data['upd']['base_document_name'] = $base['name'];
+            $data['upd']['base_document_number'] = $base['number'];
+            $data['upd']['base_document_date'] = $base['date'];
+            if ($rows && $base['name'] === 'Счет') {
+                $data['upd']['base_documents'] = $rows;
+            }
+            if (is_array(ArrayHelper::getValue($data, 'waybill')) && !array_key_exists('base_document', $data['waybill']) && $rows) {
+                $data['waybill']['base_document'] = BillContracts::text($rows);
+            }
+        }
+        // У документа без счетов кандидаты — договоры его услуг.
+        $candidates = BillContracts::sourceCandidates($this, array_values($bills));
+        if (!$bills) {
+            $dealIds = [];
+            foreach ((array)$this->deals as $deal) {
+                $dealIds[] = $deal instanceof \skeeks\cms\models\CmsDeal ? (int)$deal->id : (int)$deal;
+            }
+            $class = BillContracts::CONTRACT_CLASS;
+            foreach ($dealIds && class_exists($class) ? \skeeks\cms\models\CmsDeal::findAll(array_filter($dealIds)) : [] as $deal) {
+                $contract = BillContracts::dealOfClient($deal, $this) && $deal->hasAttribute('cms_contract_id') && $deal->cms_contract_id
+                    ? $class::findOne((int)$deal->cms_contract_id) : null;
+                if ($contract) {
+                    $candidates[] = ['id' => (int)$contract->id] + array_intersect_key(BillContracts::baseRow($contract), ['number' => 1, 'date' => 1]);
+                }
+            }
+        }
+        $data[BillContracts::SOURCE_KEY] = ['ids' => BillContracts::matchSource(BillContracts::storedContractBasis($data), $candidates)['ids']];
+
+        return $data;
+    }
+
     public function normalizeDocumentData($event = null)
     {
         $data = (array)$this->document_data;
+        $basisSent = !is_array(ArrayHelper::getValue($data, 'upd'))
+            || (bool)array_intersect_key(array_flip(['base_document_name', 'base_document_number', 'base_document_date']), $data['upd']);
 
         // Основание, которого форма не прислала вовсе: сотруднику, который не видит договор
         // документа, поля основания не показываются (номер договора в форме не называется), и
@@ -953,7 +1101,7 @@ class ShopDocument extends \skeeks\cms\base\ActiveRecord
             $data[$sectionName] = $section;
         }
 
-        $this->document_data = $data;
+        $this->document_data = $this->withBasisSource($data, $basisSent);
     }
 
     public static function normalizePaymentDocuments($rows, $legacyText = '')
@@ -1315,8 +1463,34 @@ class ShopDocument extends \skeeks\cms\base\ActiveRecord
         return $bills;
     }
 
+    /**
+     * Счета, с которыми сохранённый документ уже связан: связи и счета-источники его строк.
+     *
+     * @return ShopBill[]
+     */
+    protected function storedLinkedBills()
+    {
+        $ids = array_map('intval', ShopDocument2bill::find()->select('shop_bill_id')->andWhere(['shop_document_id' => (int)$this->id])->column());
+        $ids = array_merge($ids, array_map('intval', ShopDocumentItem::find()->select('source_shop_bill_id')
+            ->andWhere(['shop_document_id' => (int)$this->id])->andWhere(['not', ['source_shop_bill_id' => null]])->column()));
+
+        return $ids ? ShopBill::findAll(array_unique(array_filter($ids))) : [];
+    }
+
     public function validateBillsClient($attribute)
     {
+        // Клиент сохранённого документа меняется: сверяются и прежние связи — документ
+        // переносится другому клиенту, только когда счетов прежнего клиента у него нет.
+        // Счёт (и договор его основания) не называется: его может не видеть тот, кто переносит.
+        if ($this->clientChanged()) {
+            foreach ($this->storedLinkedBills() as $bill) {
+                if (!BillContracts::billOfClient($bill, $this)) {
+                    $this->addError($this->isAttributeChanged('cms_company_id', false) ? 'cms_company_id' : 'cms_user_id', self::BILL_CLIENT_ERROR);
+
+                    return;
+                }
+            }
+        }
         // Документ без клиента сравнить не с чем: его счета основания не дают.
         if (!$this->cms_company_id && !$this->cms_user_id) {
             return;

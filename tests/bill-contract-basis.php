@@ -655,6 +655,177 @@ try {
     $stand->check($kept->document_data['upd']['base_document_number'] === 'БК-Б6' && $kept->document_data['upd']['base_document_date'] === '2026-09-01'
         && $kept->document_data['waybill']['base_document'] === 'Договор №БК-Б6 от 01.09.2026', 'Б1: сохранение формы без полей основания записанное основание не стирает');
 
+    // ---------------------------------------------------------------- Д1-13, п. 1: источники основания хранятся в документе
+    $json = static fn($value): string => json_encode($value, JSON_UNESCAPED_UNICODE);
+    $reload = static fn(ShopDocument $doc): ShopDocument => ShopDocument::findOne((int)$doc->id);
+    $forUser = static fn(ShopDocument $doc, $user) => BillContracts::documentDataFor($doc, $doc->document_data, $user);
+    $unlink = static function (CmsDeal $service, ShopBill $model, ?CmsContract $to = null) use ($db) {
+        // The service is moved to work without a contract (or under another one) and the basis of the bill is refreshed.
+        $db->createCommand()->update('cms_deal', ['cms_contract_id' => $to ? $to->id : null], ['id' => $service->id])->execute();
+        BillContracts::refresh(ShopBill::findOne((int)$model->id));
+    };
+    $c13 = $signed($contract('БК-13-ЧУЖОЙ', ['contract_date' => '2026-10-01']));
+    $s13 = $deal('Услуга Д1-13', $c13);
+    $bill13 = $issue([$s13], [$row('Строка', $s13)]);
+    $upd13 = $document($bill13, ShopDocument::TYPE_UPD);
+    $unlink($s13, $bill13);
+    $upd13 = $reload($upd13);
+    $stand->check(BillContracts::billText(ShopBill::findOne((int)$bill13->id)) === '' && BillContracts::documentContractIds($upd13) === []
+        && $upd13->document_data['upd']['base_document_number'] === 'БК-13-ЧУЖОЙ', 'заготовка: услуга переведена на работу без договора, основание счёта обновлено — по нынешним связям договоров у УПД нет, номер в УПД прежний');
+    [$data, $hidden] = $forUser($upd13, $stand->worker);
+    $stand->check($hidden && mb_strpos($json($data), 'БК-13-ЧУЖОЙ') === false && mb_strpos($json($data), '2026-10-01') === false,
+        'Д1-13: после пересчёта счёта сотруднику без доступа к исходному договору номер и дата основания УПД не называются');
+    [$data, $hidden] = $forUser($upd13, $stand->admin);
+    $stand->check(!$hidden && $data['upd']['base_document_number'] === 'БК-13-ЧУЖОЙ', 'Д1-13: администратору основание отдаётся');
+    $stand->check(BillContracts::documentSource($upd13) === ['ids' => [(int)$c13->id]], 'Д1-13: документ из счёта хранит id договора-источника основания');
+    $stand->check(!array_key_exists(BillContracts::SOURCE_KEY, (array)$upd13->toArray()['document_data']) && !array_key_exists(BillContracts::SOURCE_KEY, $forUser($upd13, $stand->admin)[0]),
+        'Д1-13: служебные источники в выдачу документа (toArray, API) не попадают');
+    // The source is replaced by another contract the employee sees: the stored number is of the first one.
+    $cSeen = $signed($contract('БК-13-ВИДИМЫЙ', ['worker_id' => $stand->worker->id]));
+    $unlink($s13, $bill13, $cSeen);
+    $upd13 = $reload($upd13);
+    $sees = static fn(CmsContract $one) => CmsContract::find()->forManager($stand->worker)->andWhere([CmsContract::tableName().'.id' => (int)$one->id])->exists();
+    [$data, $hidden] = $forUser($upd13, $stand->worker);
+    $stand->check($sees($cSeen) && !$sees($c13) && BillContracts::documentContractIds($upd13) === [(int)$cSeen->id] && $hidden && mb_strpos($json($data), 'БК-13-ЧУЖОЙ') === false,
+        'Д1-13: источник заменён другим, видимым договором — проверяется договор, чей номер записан, а не нынешний');
+    $stand->check(mb_strpos($updPrint($upd13), 'Договор №БК-13-ЧУЖОЙ от 01.10.2026') !== false
+        && mb_strpos(mb_convert_encoding((new FnsUpdXmlGenerator($upd13))->generate(), 'UTF-8', 'Windows-1251'), 'РеквНомерДок="БК-13-ЧУЖОЙ"') !== false,
+        'Д1-13: печать и XML выпущенного УПД сохраняют записанные реквизиты');
+    // An employee who sees the source contract gets the number, whatever the links are now.
+    $cOwn13 = $signed($contract('БК-13-СВОЙ', ['contract_date' => '2026-10-02', 'worker_id' => $stand->worker->id]));
+    $sOwn13 = $deal('Услуга сотрудника Д1-13', $cOwn13);
+    $billOwn13 = $issue([$sOwn13], [$row('Строка', $sOwn13)]);
+    $updOwn13 = $document($billOwn13, ShopDocument::TYPE_UPD);
+    $unlink($sOwn13, $billOwn13);
+    [$data, $hidden] = $forUser($reload($updOwn13), $stand->worker);
+    $stand->check(!$hidden && $data['upd']['base_document_number'] === 'БК-13-СВОЙ', 'Д1-13: сотруднику с доступом к исходному договору основание отдаётся и после пересчёта счёта');
+    // Several contracts in the basis.
+    $s13b = $deal('Вторая услуга Д1-13', $c13);
+    $sOwn13b = $deal('Вторая услуга сотрудника Д1-13', $cOwn13);
+    $billMany13 = $issue([$s13b, $sOwn13b], [$row('Строка 1', $s13b), $row('Строка 2', $sOwn13b)]);
+    $updMany13 = $document($billMany13, ShopDocument::TYPE_UPD);
+    $ids = BillContracts::documentSource($updMany13)['ids'];
+    sort($ids);
+    $stand->check(count($updMany13->document_data['upd']['base_documents']) === 2 && $ids === [(int)$c13->id, (int)$cOwn13->id], 'Д1-13: перечень из двух договоров — источники оба');
+    $db->createCommand()->update('cms_deal', ['cms_contract_id' => null], ['id' => [$s13b->id, $sOwn13b->id]])->execute();
+    BillContracts::refresh(ShopBill::findOne((int)$billMany13->id));
+    [$data, $hidden] = $forUser($reload($updMany13), $stand->worker);
+    $stand->check($hidden && mb_strpos($json($data), 'БК-13-ЧУЖОЙ') === false && mb_strpos($json($data), 'БК-13-СВОЙ') === false,
+        'Д1-13: перечень после пересчёта счёта — сотруднику, который видит не все исходные договоры, не называется ни один');
+    [$data, $hidden] = $forUser($reload($updMany13), $stand->admin);
+    $stand->check(!$hidden && count($data['upd']['base_documents']) === 2, 'Д1-13: администратору перечень отдаётся');
+    // The service key never comes from a request and survives a form that does not send it.
+    $posted = $reload($upd13);
+    $forged = (array)$posted->document_data;
+    $forged[BillContracts::SOURCE_KEY] = ['ids' => []];
+    $posted->document_data = $forged;
+    $posted->comment_after = 'правка с подменой источников';
+    $stand->check($posted->save() && BillContracts::documentSource($reload($upd13)) === ['ids' => [(int)$c13->id]], 'Д1-13: источники из запроса не принимаются ('.$json($posted->errors).')');
+    $posted = $reload($upd13);
+    $plain = (array)$posted->document_data;
+    unset($plain[BillContracts::SOURCE_KEY]);
+    $posted->document_data = $plain;
+    $posted->comment_after = 'правка формой без служебного ключа';
+    $stand->check($posted->save() && BillContracts::documentSource($reload($upd13)) === ['ids' => [(int)$c13->id]], 'Д1-13: форма без служебного ключа источники не стирает');
+    // A document made before this rule: the source is unknown.
+    $dropSource = static function (ShopDocument $doc) use ($db) {
+        $data = (array)ShopDocument::findOne((int)$doc->id)->document_data;
+        unset($data[BillContracts::SOURCE_KEY]);
+        $db->createCommand()->update('shop_document', ['document_data' => json_encode($data, JSON_UNESCAPED_UNICODE)], ['id' => $doc->id])->execute();
+    };
+    $dropSource($upd13);
+    $legacy13 = $reload($upd13);
+    [$data, $hidden] = $forUser($legacy13, $stand->worker);
+    $stand->check(BillContracts::documentSource($legacy13) === null && $hidden && mb_strpos($json($data), 'БК-13-ЧУЖОЙ') === false,
+        'Д1-13: прежний документ с неизвестным источником (нынешние связи ведут к другому договору) — номер скрыт');
+    $stand->check(!$forUser($legacy13, $stand->admin)[1], 'Д1-13: администратору основание прежнего документа отдаётся');
+    $dropSource($updOwn13);
+    [$data, $hidden] = $forUser($reload($updOwn13), $stand->worker);
+    $stand->check($hidden && mb_strpos($json($data), 'БК-13-СВОЙ') === false, 'Д1-13: прежний документ, связи которого пусты, — номер скрыт всем, кроме администратора, пока источник не установлен');
+    // …and one whose links still lead to the contract of the stored number: the source is found by them.
+    $sLive13 = $deal('Услуга с целой связью Д1-13', $cOwn13);
+    $updLive13 = $document($issue([$sLive13], [$row('Строка', $sLive13)]), ShopDocument::TYPE_UPD);
+    $dropSource($updLive13);
+    $stand->check(!$forUser($reload($updLive13), $stand->worker)[1], 'Д1-13: прежний документ с целой связью — источник определяется по счёту, видящему договор основание отдаётся');
+    require_once Yii::getAlias('@skeeks/cms/shop/migrations/m261211_170000__update_shop_document__basis_source.php');
+    $sourceMigration = new m261211_170000__update_shop_document__basis_source(['db' => $db, 'compact' => true]);
+    $sourceMigration->safeUp();
+    $sourceMigration->safeUp();
+    $stand->check(BillContracts::documentSource($reload($updLive13)) === ['ids' => [(int)$cOwn13->id]] && BillContracts::documentSource($reload($upd13)) === null
+        && BillContracts::documentSource($reload($updOwn13)) === null,
+        'Д1-13: миграция записывает источник, пока связь цела и номер совпадает; неоднозначное и потерянное не угадывает (повтор ничего не меняет)');
+    // A basis typed by hand: the document has and had no contracts.
+    $manual = new ShopDocument();
+    $manual->type = ShopDocument::TYPE_UPD;
+    $manual->status = ShopDocument::STATUS_ISSUED;
+    $manual->cms_company_id = $company->id;
+    $manual->currency_code = 'RUB';
+    $manual->seller_contractor_id = $seller ? $seller->id : null;
+    $manual->buyer_contractor_id = $buyer->id;
+    $manual->document_data = ['upd' => ['base_document_name' => 'Договор', 'base_document_number' => 'РУЧНОЙ-13', 'base_document_date' => '2026-01-15']];
+    $stand->check($manual->save() && BillContracts::documentSource($reload($manual)) === ['ids' => []], 'Д1-13: основание, введённое вручную, — источников-договоров нет, и это записано ('.$json($manual->errors).')');
+    [$data, $hidden] = $forUser($reload($manual), $stand->worker);
+    $stand->check(!$hidden && $data['upd']['base_document_number'] === 'РУЧНОЙ-13', 'Д1-13: ручное основание остаётся видимым');
+    // A new document whose form did not send the basis (it is hidden from its employee): taken from the bill.
+    $sNew13 = $deal('Услуга для нового документа Д1-13', $c13);
+    $billNew13 = $issue([$sNew13], [$row('Строка', $sNew13)]);
+    $prefilled = ShopDocument::createFromBill(ShopBill::findOne((int)$billNew13->id), ShopDocument::TYPE_UPD);
+    $stand->check($forUser($prefilled, $stand->worker)[1] && mb_strpos($json($forUser($prefilled, $stand->worker)[0]), 'БК-13-ЧУЖОЙ') === false,
+        'Д1-13: новый документ из счёта (ещё не сохранён) — сотруднику без доступа к договору основание не называется');
+    $blind = (array)$prefilled->document_data;
+    unset($blind['upd']['base_document_name'], $blind['upd']['base_document_number'], $blind['upd']['base_document_date'], $blind['waybill']['base_document']);
+    $prefilled->document_data = $blind;
+    $prefilled->status = ShopDocument::STATUS_ISSUED;
+    $stand->check($prefilled->save() && $reload($prefilled)->document_data['upd']['base_document_number'] === 'БК-13-ЧУЖОЙ'
+        && $reload($prefilled)->document_data['waybill']['base_document'] === 'Договор №БК-13-ЧУЖОЙ от 01.10.2026'
+        && BillContracts::documentSource($reload($prefilled)) === ['ids' => [(int)$c13->id]],
+        'Д1-13: новый документ, форма которого основание не прислала, получает основание счёта и его источник ('.$json($prefilled->errors).')');
+
+    // ---------------------------------------------------------------- Д1-13, п. 2: смена клиента сохранённого документа
+    $c132 = $signed($contract('БК-13-КЛИЕНТ', ['contract_date' => '2026-10-05']));
+    $s132 = $deal('Услуга для смены клиента', $c132);
+    $bill132 = $issue([$s132], [$row('Строка', $s132)]);
+    foreach ([ShopDocument::TYPE_UPD => 'УПД', ShopDocument::TYPE_ACT => 'акт', ShopDocument::TYPE_WAYBILL => 'накладная'] as $docType => $docName) {
+        $moved = $reload($document($bill132, $docType));
+        $moved->cms_company_id = $otherClient->id;
+        $moved->buyer_contractor_id = $otherBuyer->id;
+        $saved = $moved->save();
+        $after = $reload($moved);
+        $stand->check(!$saved && in_array(ShopDocument::BILL_CLIENT_ERROR, $moved->getErrors('cms_company_id'), true) && mb_strpos($json($moved->errors), (string)$company->name) === false
+            && mb_strpos($json($moved->errors), 'БК-13-КЛИЕНТ') === false && (int)$after->cms_company_id === (int)$company->id && count($after->bills) === 1,
+            'Д1-13: '.$docName.' со связанным счётом другому клиенту не переносится — отказ без названия счёта и договора, документ прежний');
+    }
+    // A document without links may be moved; the stored contract basis does not survive.
+    $free = new ShopDocument();
+    $free->type = ShopDocument::TYPE_UPD;
+    $free->status = ShopDocument::STATUS_ISSUED;
+    $free->cms_company_id = $company->id;
+    $free->currency_code = 'RUB';
+    $free->seller_contractor_id = $seller ? $seller->id : null;
+    $free->buyer_contractor_id = $buyer->id;
+    $free->deals = [(int)$s132->id];
+    $free->document_data = ['upd' => ['base_document_name' => 'Договор', 'base_document_number' => 'БК-13-КЛИЕНТ', 'base_document_date' => '2026-10-05'],
+        'waybill' => ['base_document' => 'Договор №БК-13-КЛИЕНТ от 05.10.2026']];
+    $stand->check($free->save() && BillContracts::documentSource($reload($free)) === ['ids' => [(int)$c132->id]], 'заготовка: документ без счетов с основанием — договором своей услуги ('.$json($free->errors).')');
+    $moved = $reload($free);
+    $moved->cms_company_id = $otherClient->id;
+    $moved->buyer_contractor_id = $otherBuyer->id;
+    $saved = $moved->save();
+    $after = $reload($free);
+    $stand->check($saved && (int)$after->cms_company_id === (int)$otherClient->id && mb_strpos($json($after->document_data), 'БК-13-КЛИЕНТ') === false
+        && BillContracts::documentSource($after) === ['ids' => []], 'Д1-13: документ без счетов переносится, записанное основание-договор прежнего клиента очищено ('.$json($moved->errors).')');
+    $xmlMoved = mb_convert_encoding((new FnsUpdXmlGenerator($after))->generate(), 'UTF-8', 'Windows-1251');
+    $stand->check(mb_strpos($updPrint($after), 'БК-13-КЛИЕНТ') === false && mb_strpos($act($after), 'БК-13-КЛИЕНТ') === false && mb_strpos($xmlMoved, 'БК-13-КЛИЕНТ') === false
+        && $after->contractBasisText() === '', 'Д1-13: печать УПД, акта и XML перенесённого документа договор прежнего клиента не называют');
+    // The older mixed link (Б6) with a stored basis, not cleared beforehand: saved as before, nothing is repaired.
+    $mixed13 = $reload($document($bill132, ShopDocument::TYPE_UPD));
+    $db->createCommand()->update('shop_document', ['cms_company_id' => $otherClient->id], ['id' => $mixed13->id])->execute();
+    $mixed13 = $reload($mixed13);
+    $mixed13->comment_after = 'правка документа со старой смешанной связью и записанным основанием';
+    $stand->check($mixed13->save() && count($reload($mixed13)->bills) === 1, 'Д1-13: прежняя смешанная связь не чинится и сохранению без смены клиента не мешает ('.$json($mixed13->errors).')');
+    [$data, $hidden] = $forUser($reload($mixed13), $stand->worker);
+    $stand->check($hidden && mb_strpos($json($data), 'БК-13-КЛИЕНТ') === false, 'Д1-13: у такого документа номер договора другой компании сотруднику без доступа не отдаётся');
+
     // ---------------------------------------------------------------- ядро без колонки
     $old = ShopBill::findOne((int)$one->id);
     $old->populateRelation('deals', [BillContractLegacyDeal::findOne((int)$s1->id)]);
