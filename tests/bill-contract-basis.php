@@ -6,7 +6,12 @@
  *   услуги счёта либо общий договор всех услуг счёта (contract\BillContracts);
  * - основанием годится только действующий договор, подписанный обеими сторонами
  *   (отметками либо подтверждением — ЭДО, скан): черновик, неподписанный, будущий,
- *   истёкший, с заявленным отказом и расторгнутый не печатаются;
+ *   истёкший, заменённый и расторгнутый не печатаются; договор с заявленным отказом —
+ *   основание до даты прекращения включительно (Д1-10);
+ * - основание записывается в счёт при выставлении и печатается из записи: расторжение,
+ *   отказ, замена, возврат договора в работу его не меняют; изменение состава счёта и
+ *   «Обновить основание» пересчитывают; счёт без записи считается как раньше; документ
+ *   по счёту берёт запись (Д1-10);
  * - документ из счёта: один договор — вид, номер и дата основания; несколько (или
  *   договор не у всех строк) — перечень; без договора — счёт, как раньше; накладная,
  *   акт, УПД и XML; основание хранится в документе и после расторжения не меняется;
@@ -130,9 +135,29 @@ try {
         'действующий договор без отметок подписей, но с подтверждением (ЭДО) — основание');
     $stand->check(!BillContracts::isBasis($unsigned) && mb_strpos(BillContracts::notBasisReason($unsigned), 'не подписан') !== false,
         'действующий неподписанный договор без подтверждения — не основание');
-    foreach (['черновик' => $draft, 'черновик с подписями' => $draftSigned, 'ещё не начавшийся' => $pending, 'истёкший' => $expired, 'с заявленным отказом' => $refusal, 'расторгнутый' => $terminated] as $what => $one) {
+    foreach (['черновик' => $draft, 'черновик с подписями' => $draftSigned, 'ещё не начавшийся' => $pending, 'истёкший' => $expired, 'расторгнутый' => $terminated] as $what => $one) {
         $stand->check(!BillContracts::isBasis($one) && BillContracts::notBasisReason($one) !== '', $what.' договор — не основание');
     }
+    // Д1-10: договор с заявленным отказом — основание до даты прекращения включительно.
+    $stand->check(BillContracts::isBasis($refusal) && BillContracts::notBasisReason($refusal) === '', 'договор с заявленным отказом (дата прекращения не задана или впереди) — основание');
+    $db->createCommand()->update(CmsContract::tableName(), ['ends_at_planned' => $today], ['id' => $refusal->id])->execute();
+    $stand->check(BillContracts::isBasis(CmsContract::findOne((int)$refusal->id)), 'заявлен отказ, сегодня последний день — основание');
+    $db->createCommand()->update(CmsContract::tableName(), ['ends_at_planned' => $today - $day], ['id' => $refusal->id])->execute();
+    $refusalOver = CmsContract::findOne((int)$refusal->id);
+    $stand->check(!BillContracts::isBasis($refusalOver) && mb_strpos(BillContracts::notBasisReason($refusalOver), 'истёк') !== false,
+        'заявлен отказ, дата прекращения прошла — на следующий день не основание («истёк»)');
+    $db->createCommand()->update(CmsContract::tableName(), ['ends_at_planned' => $today + 10 * $day], ['id' => $refusal->id])->execute();
+    $refusal = CmsContract::findOne((int)$refusal->id);
+    $unsignedRefusal = $contract('БК-ОТКАЗ-БЕЗ-ПОДПИСИ');
+    $db->createCommand()->update(CmsContract::tableName(), ['status' => CmsContract::STATUS_REFUSAL], ['id' => $unsignedRefusal->id])->execute();
+    $stand->check(!BillContracts::isBasis(CmsContract::findOne((int)$unsignedRefusal->id)), 'заявлен отказ без подтверждения подписи — не основание (прочие условия прежние)');
+    // Д1-10: заменённый договор — не основание со дня начала нового.
+    $replaced = $signed($contract('БК-ЗАМЕНЁН'));
+    $db->createCommand()->update(CmsContract::tableName(), ['replaced_end_at' => $today], ['id' => $replaced->id])->execute();
+    $stand->check(BillContracts::isBasis(CmsContract::findOne((int)$replaced->id)), 'заменяемый договор в свой последний день — ещё основание');
+    $db->createCommand()->update(CmsContract::tableName(), ['replaced_end_at' => $today - $day], ['id' => $replaced->id])->execute();
+    $replaced = CmsContract::findOne((int)$replaced->id);
+    $stand->check(!BillContracts::isBasis($replaced) && mb_strpos(BillContracts::notBasisReason($replaced), 'заменён') !== false, 'заменённый договор — не основание');
     $stand->check(!BillContracts::isBasis(null) && BillContracts::notBasisReason($c1) === '', 'нет договора — нет основания; у годного договора причины отказа нет');
     // Замечание 23: одно правило с подтверждением подписи — отметок без подтверждения мало.
     $noProof = $marked($contract('БК-БЕЗ-ПОДТВЕРЖДЕНИЯ'));
@@ -286,6 +311,142 @@ try {
         'договор расторгнут: выпущенные документы основание не меняют');
     $stand->check(ShopDocument::findOne((int)$legacy->id)->resolvedBaseDocument('upd')['name'] === 'Счет', 'документ без записанного основания после расторжения: счёт');
     $db->createCommand()->update(CmsContract::tableName(), ['status' => CmsContract::STATUS_ACTIVE], ['id' => $c1->id])->execute();
+
+    // ---------------------------------------------------------------- Д1-10: основание записывается при выставлении
+    $stand->check(BillContracts::hasRecordColumn(), 'shop_bill.contract_basis есть (миграция Д1-10)');
+    $stand->check(BillContracts::recorded(ShopBill::findOne((int)$one->id)) === null, 'счёт, выставленный раньше, записи не имеет: считается по текущему состоянию договоров');
+    $cF = $signed($contract('БК-ФИКС', ['contract_date' => '2026-06-01']));
+    $sF = $deal('Услуга под записью', $cF);
+    $sF2 = $deal('Вторая услуга под записью', $cF);
+    /** Счёт, выставленный как из формы: модель, услуги, строки. */
+    $issue = static function (array $deals, array $items) use ($company, $paySystemId, $seller, $buyer): ShopBill {
+        $model = new ShopBill();
+        $model->shop_pay_system_id = $paySystemId;
+        $model->cms_company_id = $company->id;
+        $model->currency_code = 'RUB';
+        $model->description = 'Оплата по тесту записи';
+        $model->receiver_contractor_id = $seller ? $seller->id : null;
+        $model->sender_contractor_id = $buyer->id;
+        $model->amount = 1000 * max(1, count($items));
+        $model->deals = array_map(static fn($one) => $one->id, $deals);
+        $model->billItemsData = $items;
+        if (!$model->save()) {
+            throw new RuntimeException('bill: '.json_encode($model->errors, JSON_UNESCAPED_UNICODE));
+        }
+
+        return ShopBill::findOne((int)$model->id);
+    };
+    $row = static fn(string $name, ?CmsDeal $one = null): array => ['name' => $name, 'price' => 1000, 'quantity' => 1, 'amount' => 1000, 'cms_deal_id' => $one ? (int)$one->id : null];
+    $fixed = $issue([$sF], [$row('Строка 1'), $row('Строка 2')]);
+    $record = BillContracts::recorded($fixed);
+    $stand->check($record !== null && $record['kind'] === BillContracts::KIND_ONE && count($record['rows']) === 1 && $record['rows'][0]['id'] === (int)$cF->id
+        && $record['rows'][0]['number'] === 'БК-ФИКС' && $record['rows'][0]['date'] === '2026-06-01' && $record['at'] > 0,
+        'основание записано в счёт при создании: вид, номер, дата и id договора');
+    $stand->check(BillContracts::billText($fixed) === 'Договор №БК-ФИКС от 01.06.2026' && mb_strpos($print($fixed), 'Основание: Договор №БК-ФИКС от 01.06.2026') !== false,
+        'счёт печатает записанное основание');
+    $stand->check(!array_key_exists('contract_basis', array_flip($fixed->safeAttributes())), 'запись основания из запроса не заполняется');
+    $stand->check(!array_key_exists('contract_basis', $fixed->toArray()) && $fixed->getAttribute('contract_basis') !== null,
+        'запись основания в выдачу счёта (toArray, API) не попадает: в ней номера договоров, которые сотруднику могут быть недоступны');
+
+    // Что бы ни стало с договором потом — выставленный счёт печатается по записи.
+    $basisNow = static fn(ShopBill $model): string => BillContracts::billText(ShopBill::findOne((int)$model->id));
+    $was = ['status' => CmsContract::STATUS_ACTIVE, 'ends_at_planned' => null, 'replaced_end_at' => null, 'terminated_at' => null];
+    foreach ([
+        'расторжение' => ['status' => CmsContract::STATUS_TERMINATED, 'terminated_at' => $today],
+        'отказ, дата прекращения прошла' => ['status' => CmsContract::STATUS_REFUSAL, 'ends_at_planned' => $today - $day],
+        'замена другим договором' => ['replaced_end_at' => $today - $day],
+        'возврат договора в работу' => ['status' => CmsContract::STATUS_DRAFT],
+    ] as $what => $change) {
+        $db->createCommand()->update(CmsContract::tableName(), $change, ['id' => $cF->id])->execute();
+        $stand->check(!BillContracts::isBasis(CmsContract::findOne((int)$cF->id)) && $basisNow($fixed) === 'Договор №БК-ФИКС от 01.06.2026', $what.': печать выставленного счёта не меняется');
+        $db->createCommand()->update(CmsContract::tableName(), $was, ['id' => $cF->id])->execute();
+    }
+    $db->createCommand()->update('cms_deal', ['cms_contract_id' => $c2->id], ['id' => $sF->id])->execute();
+    $stand->check($basisNow($fixed) === 'Договор №БК-ФИКС от 01.06.2026', 'смена договора у услуги: печать выставленного счёта не меняется');
+    $visible = BillContracts::visible(ShopBill::findOne((int)$fixed->id));
+    $visibleNumbers = array_map(static fn($one) => $one['contract']->number, $visible);
+    $stand->check(in_array('БК-ФИКС', $visibleNumbers, true) && in_array('БК-2', $visibleNumbers, true), 'карточка: и записанный договор, и нынешний договор услуги');
+    $notes = array_column(array_map(static fn($one) => ['n' => $one['contract']->number, 'note' => $one['note']], $visible), 'note', 'n');
+    $stand->check($notes['БК-ФИКС'] === '' && mb_strpos($notes['БК-2'], 'Обновить основание') !== false,
+        'карточка: записанный договор печатается, нынешний — нет, с подсказкой «Обновить основание»');
+    $db->createCommand()->update('cms_deal', ['cms_contract_id' => $cF->id], ['id' => $sF->id])->execute();
+
+    // Документ по счёту берёт запись счёта.
+    $db->createCommand()->update(CmsContract::tableName(), ['status' => CmsContract::STATUS_TERMINATED], ['id' => $cF->id])->execute();
+    $updFixed = $document(ShopBill::findOne((int)$fixed->id), ShopDocument::TYPE_UPD);
+    $base = $updFixed->resolvedBaseDocument('upd');
+    $stand->check($base['name'] === 'Договор' && $base['number'] === 'БК-ФИКС' && $base['date'] === '2026-06-01'
+        && (string)\yii\helpers\ArrayHelper::getValue($updFixed->document_data, 'waybill.base_document') === 'Договор №БК-ФИКС от 01.06.2026',
+        'документ по счёту после расторжения договора: основание — записанное в счёте');
+    $stand->check(mb_strpos($act($document(ShopBill::findOne((int)$fixed->id), ShopDocument::TYPE_ACT)), 'Основание: Договор №БК-ФИКС от 01.06.2026') !== false,
+        'акт по счёту: записанное основание');
+    $data = (array)$updFixed->document_data;
+    $data['upd']['base_document_name'] = $data['upd']['base_document_number'] = $data['upd']['base_document_date'] = '';
+    $updFixed->document_data = $data;
+    $updFixed->save();
+    $stand->check(ShopDocument::findOne((int)$updFixed->id)->resolvedBaseDocument('upd')['number'] === 'БК-ФИКС',
+        'документ без своего основания: запись его счёта, а не текущее состояние договора');
+
+    // Сохранение без изменения состава записи не трогает; изменение состава — выставление заново.
+    $recordBefore = (string)ShopBill::findOne((int)$fixed->id)->contract_basis;
+    $same = ShopBill::findOne((int)$fixed->id);
+    $same->description = 'Оплата по тесту записи, уточнено';
+    $same->billItemsData = [$row('Строка 1'), $row('Строка 2')];
+    $stand->check($same->save() && (string)ShopBill::findOne((int)$fixed->id)->contract_basis === $recordBefore && $basisNow($fixed) === 'Договор №БК-ФИКС от 01.06.2026',
+        'правка счёта без изменения строк и услуг запись не пересчитывает ('.json_encode($same->errors, JSON_UNESCAPED_UNICODE).')');
+    $changed = ShopBill::findOne((int)$fixed->id);
+    $changed->billItemsData = [$row('Строка 1'), $row('Строка 2'), $row('Строка 3')];
+    $changed->amount = 3000;
+    $stand->check($changed->save() && $basisNow($fixed) === '' && BillContracts::recorded(ShopBill::findOne((int)$fixed->id))['kind'] === BillContracts::KIND_NONE,
+        'изменение строк счёта пересчитывает основание по текущему состоянию (договор расторгнут — основания нет)');
+    $db->createCommand()->update(CmsContract::tableName(), ['status' => CmsContract::STATUS_ACTIVE], ['id' => $cF->id])->execute();
+    $stand->check($basisNow($fixed) === '', 'договор снова действует: счёт остаётся с записанным (пустым) основанием');
+    $withDeals = ShopBill::findOne((int)$fixed->id);
+    $withDeals->deals = [$sF->id, $sF2->id];
+    $stand->check($withDeals->save() && $basisNow($fixed) === 'Договор №БК-ФИКС от 01.06.2026', 'изменение услуг счёта пересчитывает основание');
+    // Услуга строки («Распределение по услугам»): та же служба.
+    $s2Fixed = $deal('Услуга под другим договором', $c2);
+    $db->createCommand()->insert('cms_deal2bill', ['cms_deal_id' => $s2Fixed->id, 'shop_bill_id' => $fixed->id])->execute();
+    $firstItem = ShopBill::findOne((int)$fixed->id)->billItems[0];
+    $firstItem->updateAttributes(['cms_deal_id' => (int)$s2Fixed->id]);
+    $stand->check(BillContracts::fix(ShopBill::findOne((int)$fixed->id)) && BillContracts::recorded(ShopBill::findOne((int)$fixed->id))['kind'] === BillContracts::KIND_MANY
+        && $basisNow($fixed) === 'Договор №БК-2 от 10.04.2026',
+        'строке назначена услуга: основание пересчитано (договор этой строки; у остальных строк он теперь неизвестен)');
+    $stand->check(!BillContracts::fix(ShopBill::findOne((int)$fixed->id)), 'повторный вызов без изменений запись не трогает');
+
+    // Счёт, выставленный до подписания договора, остаётся с основанием «счёт»; «Обновить основание» пересчитывает.
+    $cLate = $contract('БК-ПОЗЖЕ', ['contract_date' => '2026-07-01']);
+    $sLate = $deal('Услуга до подписания', $cLate);
+    $early = $issue([$sLate], [$row('Строка')]);
+    $record = BillContracts::recorded($early);
+    $stand->check($record !== null && $record['kind'] === BillContracts::KIND_NONE && $record['rows'] === [] && BillContracts::billText($early) === ''
+        && mb_strpos($print($early), 'Основание') === false, 'счёт до подписания договора: записано «без основания-договора»');
+    $cLate = $signed($cLate);
+    $stand->check(BillContracts::isBasis($cLate) && $basisNow($early) === '', 'договор подписан позже: выставленный счёт остаётся с основанием «счёт»');
+    $earlyDoc = ShopDocument::createFromBill(ShopBill::findOne((int)$early->id), ShopDocument::TYPE_UPD);
+    $stand->check($earlyDoc->document_data['upd']['base_document_name'] === 'Счет', 'документ по такому счёту: основание — счёт');
+    $card = BillContracts::cardBasis(ShopBill::findOne((int)$early->id));
+    $stand->check($card['recorded'] && $card['total'] === 0 && $card['text'] === '', 'карточка: основание записано, договора в нём нет');
+    $visible = BillContracts::visible(ShopBill::findOne((int)$early->id));
+    $stand->check(count($visible) === 1 && mb_strpos($visible[0]['note'], 'Обновить основание') !== false, 'карточка: у подписанного позже договора — подсказка «Обновить основание»');
+    $refreshed = ShopBill::findOne((int)$early->id);
+    $result = BillContracts::refresh($refreshed);
+    $stand->check($result['changed'] && $result['before'] === '' && $result['after'] === 'Договор №БК-ПОЗЖЕ от 01.07.2026' && $basisNow($early) === 'Договор №БК-ПОЗЖЕ от 01.07.2026'
+        && BillContracts::billText($refreshed) === 'Договор №БК-ПОЗЖЕ от 01.07.2026', '«Обновить основание»: основание записано заново по текущему состоянию');
+    $stand->check(!BillContracts::refresh(ShopBill::findOne((int)$early->id))['changed'], '«Обновить основание» повторно: основание прежнее');
+    // Счёт без записи: «Обновить основание» записывает; обычное сохранение — нет.
+    $legacyBill = $bill([$sLate], [null]);
+    $legacyModel = ShopBill::findOne((int)$legacyBill->id);
+    $legacyModel->description = 'Старый счёт, правка';
+    $stand->check($legacyModel->save() && BillContracts::recorded(ShopBill::findOne((int)$legacyBill->id)) === null
+        && $basisNow($legacyBill) === 'Договор №БК-ПОЗЖЕ от 01.07.2026', 'счёт без записи после сохранения остаётся без записи и считается как раньше');
+    BillContracts::refresh(ShopBill::findOne((int)$legacyBill->id));
+    $stand->check(BillContracts::recorded(ShopBill::findOne((int)$legacyBill->id)) !== null, 'счёт без записи: «Обновить основание» записывает основание');
+    // Карточка: недоступный договор в основании не называется, только считается.
+    $card = BillContracts::cardBasis(ShopBill::findOne((int)$early->id));
+    $hiddenCard = BillContracts::cardBasis(ShopBill::findOne((int)$early->id), $stand->worker);
+    $stand->check($card['text'] === 'Договор №БК-ПОЗЖЕ от 01.07.2026' && $card['hidden'] === 0 && $hiddenCard['text'] === '' && $hiddenCard['hidden'] === 1 && $hiddenCard['total'] === 1,
+        'карточка счёта: администратору основание названо, сотруднику без доступа к договору — нет');
 
     // ---------------------------------------------------------------- ядро без колонки
     $old = ShopBill::findOne((int)$one->id);

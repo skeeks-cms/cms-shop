@@ -166,6 +166,9 @@ class ShopBill extends \skeeks\cms\base\ActiveRecord
         $this->on(self::EVENT_BEFORE_VALIDATE, [$this, "normalizeBillItems"]);
         $this->on(self::EVENT_AFTER_INSERT, [$this, "saveBillItems"]);
         $this->on(self::EVENT_AFTER_UPDATE, [$this, "saveBillItems"]);
+        // После строк и услуг: основание-договор записывается при выставлении счёта.
+        $this->on(self::EVENT_AFTER_INSERT, [$this, "_fixContractBasis"]);
+        $this->on(self::EVENT_AFTER_UPDATE, [$this, "_fixContractBasis"]);
         $this->on(self::EVENT_AFTER_INSERT, [$this, "_allocateGatewayPayment"]);
         $this->on(self::EVENT_AFTER_UPDATE, [$this, "_allocateGatewayPayment"]);
         $this->on(self::EVENT_AFTER_UPDATE, [$this, "_recalcPaymentAfterAmountChange"]);
@@ -651,6 +654,28 @@ class ShopBill extends \skeeks\cms\base\ActiveRecord
         $this->receiver_bank_correspondent_account = $bank->correspondent_account;
         $this->receiver_bank_checking_account = $bank->checking_account;
         $this->receiver_bank_address = $bank->bank_address;
+    }
+
+    /**
+     * Запись основания-договора (contract_basis) — служебная: в ней номера договоров,
+     * которые сотруднику могут быть недоступны. В выдачу записи (toArray(), API) она не
+     * попадает; основание для показа даёт contract\BillContracts::cardBasis().
+     */
+    public function fields()
+    {
+        $fields = parent::fields();
+        unset($fields[\skeeks\cms\shop\contract\BillContracts::COLUMN]);
+
+        return $fields;
+    }
+
+    /**
+     * Основание-договор счёта записывается при создании и пересчитывается, когда
+     * изменился состав счёта (contract\BillContracts::fix()).
+     */
+    public function _fixContractBasis($event = null)
+    {
+        \skeeks\cms\shop\contract\BillContracts::fix($this, $event && $event->name === self::EVENT_AFTER_INSERT);
     }
 
     public function saveBillItems($event = null)

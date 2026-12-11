@@ -604,10 +604,11 @@ class ShopDocument extends \skeeks\cms\base\ActiveRecord
         $paymentDocument = static::formatPaymentDocuments($paymentDocuments);
         $shipmentDocumentsText = $this->shipmentDocumentsTextFromBill($bill);
 
-        // Основание: действующий подписанный договор услуг счёта, иначе, как раньше, сам счёт.
-        $contractRows = BillContracts::rows($bill);
-        $contractBase = BillContracts::baseRows($contractRows);
-        $base = BillContracts::kind($contractRows) === BillContracts::KIND_ONE ? $contractBase[0] : [
+        // Основание: договор, записанный в счёт при выставлении (у счёта без записи —
+        // действующий подписанный договор его услуг), иначе, как раньше, сам счёт.
+        $billBasis = BillContracts::billBasis($bill);
+        $contractBase = static::normalizeBaseDocuments($billBasis['rows']);
+        $base = $billBasis['kind'] === BillContracts::KIND_ONE ? $contractBase[0] : [
             'name'   => 'Счет',
             'number' => (string)$bill->id,
             'date'   => date('Y-m-d', (int)$bill->created_at),
@@ -748,10 +749,11 @@ class ShopDocument extends \skeeks\cms\base\ActiveRecord
             return compact('name', 'number', 'date', 'additionalInfo', 'documents');
         }
 
-        // Основание в документе не записано: договор услуг, иначе счёт.
-        $contractRows = BillContracts::documentRows($this);
-        $documents = BillContracts::baseRows($contractRows);
-        if (BillContracts::kind($contractRows) === BillContracts::KIND_ONE) {
+        // Основание в документе не записано: договор, записанный в его счетах (у счёта
+        // без записи и у документа без счетов — договор услуг), иначе счёт.
+        $basis = BillContracts::documentBasis($this);
+        $documents = static::normalizeBaseDocuments($basis['rows']);
+        if ($basis['kind'] === BillContracts::KIND_ONE) {
             return array_merge($documents[0], ['additionalInfo' => $additionalInfo, 'documents' => []]);
         }
 

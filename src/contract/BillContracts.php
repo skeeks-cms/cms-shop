@@ -22,6 +22,13 @@ use yii\helpers\ArrayHelper;
  * только договор, который действует и подтверждённо подписан ({@see isBasis()}).
  * Счёт без такого договора печатается как раньше.
  *
+ * Основание записывается в счёт при выставлении ({@see fix()}, колонка
+ * `shop_bill.contract_basis`) и дальше печатается из записи ({@see billBasis()}):
+ * отказ, расторжение, замена, возврат договора в работу или смена договора у услуги
+ * текст выставленного счёта не меняют. Пересчитывают запись изменение состава счёта
+ * (строк, услуг, клиента) и действие «Обновить основание» ({@see refresh()}). Счёт
+ * без записи (выставлен раньше) считается по текущему состоянию договоров.
+ *
  * Колонка `cms_deal.cms_contract_id` и модель договора появились в skeeks/cms
  * позже этого кода: со старым ядром служба отвечает «договоров нет».
  */
@@ -181,12 +188,16 @@ class BillContracts
     }
 
     /**
-     * Договор годится основанием: действует (не черновик, не будущий, не истёк, без
-     * заявленного отказа и не расторгнут) и его подпись обеими сторонами подтверждена —
-     * то же правило, что у отметки подписи (CmsContract::hasSignProof(): скан,
-     * подписанный экземпляр или отправка через ЭДО с номером). Договор, внесённый
-     * сразу действующим, отметок подписей не имеет, а подтверждение имеет; договор с
-     * обеими отметками, у которого подтверждения не осталось, основанием не печатается.
+     * Договор годится основанием: действует (не черновик, не будущий, не истёк, не
+     * заменён и не расторгнут) и его подпись обеими сторонами подтверждена — то же
+     * правило, что у отметки подписи (CmsContract::hasSignProof(): скан, подписанный
+     * экземпляр или отправка через ЭДО с номером). Договор, внесённый сразу
+     * действующим, отметок подписей не имеет, а подтверждение имеет; договор с обеими
+     * отметками, у которого подтверждения не осталось, основанием не печатается.
+     *
+     * Договор с заявленным отказом действует до даты прекращения включительно и до неё
+     * остаётся основанием (решение владельца 11.12.2026); на следующий день его
+     * состояние — «Истёк».
      *
      * @param object|null $contract CmsContract
      * @return bool
@@ -196,12 +207,24 @@ class BillContracts
         if (!$contract || $contract->parent_id) {
             return false;
         }
-        $class = self::CONTRACT_CLASS;
-        if ($contract->getState() !== $class::STATE_ACTIVE) {
+        if (!static::isActing($contract)) {
             return false;
         }
 
         return (bool)$contract->hasSignProof();
+    }
+
+    /**
+     * Договор сейчас действует: «Действует» либо «Заявлен отказ» (до даты прекращения).
+     *
+     * @param object $contract CmsContract
+     * @return bool
+     */
+    protected static function isActing($contract)
+    {
+        $class = self::CONTRACT_CLASS;
+
+        return in_array($contract->getState(), [$class::STATE_ACTIVE, $class::STATE_REFUSAL], true);
     }
 
     /**
@@ -216,7 +239,7 @@ class BillContracts
             return '';
         }
         $class = self::CONTRACT_CLASS;
-        if ($contract->getState() !== $class::STATE_ACTIVE) {
+        if (!static::isActing($contract)) {
             return 'В документах не печатается: '.mb_strtolower($contract->getStateName());
         }
 
@@ -273,14 +296,274 @@ class BillContracts
     }
 
     /**
-     * Основание счёта для печати.
+     * Основание счёта для печати: записанное при выставлении, у счёта без записи —
+     * по текущему состоянию договоров.
      *
      * @param ShopBill $bill
      * @return string
      */
     public static function billText(ShopBill $bill)
     {
-        return static::text(static::baseRows(static::rows($bill)));
+        return static::text(static::billBasis($bill)['rows']);
+    }
+
+    const COLUMN = 'contract_basis';
+
+    /** @var bool|null */
+    private static $_hasColumn;
+
+    /**
+     * Колонка записи есть: код может быть установлен раньше миграции — тогда основание
+     * считается по текущему состоянию договоров, как до записи.
+     *
+     * @return bool
+     */
+    public static function hasRecordColumn()
+    {
+        if (self::$_hasColumn === null) {
+            $schema = ShopBill::getDb()->getTableSchema(ShopBill::tableName());
+            self::$_hasColumn = $schema !== null && $schema->getColumn(self::COLUMN) !== null;
+        }
+
+        return self::$_hasColumn;
+    }
+
+    /**
+     * Основание, записанное в счёт при выставлении.
+     *
+     * @param ShopBill $bill
+     * @return array|null at (когда записано), sig (отпечаток состава), kind (KIND_*),
+     *                    rows (id, name, number, date по каждому договору); null — записи нет
+     */
+    public static function recorded(ShopBill $bill)
+    {
+        if (!static::hasRecordColumn() || !$bill->hasAttribute(self::COLUMN)) {
+            return null;
+        }
+        $raw = $bill->getAttribute(self::COLUMN);
+        $data = is_string($raw) && $raw !== '' ? json_decode($raw, true) : (is_array($raw) ? $raw : null);
+        if (!is_array($data) || !isset($data['rows']) || !is_array($data['rows'])) {
+            return null;
+        }
+        $rows = [];
+        foreach ($data['rows'] as $row) {
+            if (is_array($row)) {
+                $rows[] = [
+                    'id'     => (int)ArrayHelper::getValue($row, 'id'),
+                    'name'   => trim((string)ArrayHelper::getValue($row, 'name')),
+                    'number' => trim((string)ArrayHelper::getValue($row, 'number')),
+                    'date'   => trim((string)ArrayHelper::getValue($row, 'date')),
+                ];
+            }
+        }
+        $kind = (string)ArrayHelper::getValue($data, 'kind');
+
+        return [
+            'at'   => (int)ArrayHelper::getValue($data, 'at'),
+            'sig'  => (string)ArrayHelper::getValue($data, 'sig'),
+            'kind' => in_array($kind, [self::KIND_ONE, self::KIND_MANY], true) && $rows ? $kind : self::KIND_NONE,
+            'rows' => $rows,
+        ];
+    }
+
+    /**
+     * Основание счёта по текущему состоянию договоров.
+     *
+     * @param ShopBill $bill
+     * @return array kind (KIND_*), rows (id, name, number, date)
+     */
+    public static function live(ShopBill $bill)
+    {
+        $rows = static::rows($bill);
+        $base = [];
+        foreach (static::basis($rows) as $id => $contract) {
+            $base[] = ['id' => (int)$id] + static::baseRow($contract);
+        }
+
+        return ['kind' => static::kind($rows), 'rows' => $base];
+    }
+
+    /**
+     * Основание счёта: записанное при выставлении, иначе — текущее. Им пользуются
+     * печать счёта и документы, создаваемые по счёту.
+     *
+     * @param ShopBill $bill
+     * @return array kind, rows (id, name, number, date), recorded (bool), at (когда записано|null)
+     */
+    public static function billBasis(ShopBill $bill)
+    {
+        if ($record = static::recorded($bill)) {
+            return ['kind' => $record['kind'], 'rows' => $record['rows'], 'recorded' => true, 'at' => $record['at'] ?: null];
+        }
+
+        return static::live($bill) + ['recorded' => false, 'at' => null];
+    }
+
+    /**
+     * Основание документа, в котором оно не записано: по счетам документа — записанное
+     * в них (у счёта без записи текущее), у документа без счетов — по его услугам.
+     *
+     * @param ShopDocument $document
+     * @return array kind (KIND_*), rows (id, name, number, date)
+     */
+    public static function documentBasis(ShopDocument $document)
+    {
+        $bills = (array)$document->bills;
+        if (!$bills) {
+            $rows = static::documentRows($document);
+            $base = [];
+            foreach (static::basis($rows) as $id => $contract) {
+                $base[] = ['id' => (int)$id] + static::baseRow($contract);
+            }
+
+            return ['kind' => static::kind($rows), 'rows' => $base];
+        }
+
+        $base = [];
+        $allOne = true;
+        foreach ($bills as $bill) {
+            $basis = static::billBasis($bill);
+            $allOne = $allOne && $basis['kind'] === self::KIND_ONE;
+            foreach ($basis['rows'] as $row) {
+                // Один договор в нескольких счетах — одна строка перечня.
+                $base[$row['id'] ? 'id'.$row['id'] : $row['name'].'|'.$row['number'].'|'.$row['date']] = $row;
+            }
+        }
+        $base = array_values($base);
+
+        return ['kind' => !$base ? self::KIND_NONE : ($allOne && count($base) == 1 ? self::KIND_ONE : self::KIND_MANY), 'rows' => $base];
+    }
+
+    /**
+     * Отпечаток состава счёта: клиент, услуги и строки. Изменился — счёт по смыслу
+     * выставлен заново, основание пересчитывается.
+     *
+     * @param ShopBill $bill
+     * @return string
+     */
+    public static function signature(ShopBill $bill)
+    {
+        $items = [];
+        foreach ((array)$bill->billItems as $item) {
+            $items[] = [
+                $item->hasAttribute('cms_deal_id') ? (int)$item->cms_deal_id : 0,
+                (int)$item->shop_product_id,
+                trim((string)$item->name),
+                (float)$item->quantity,
+                round((float)$item->price, 4),
+                round((float)$item->amount, 4),
+            ];
+        }
+        $deals = array_map('intval', ArrayHelper::getColumn((array)$bill->deals, 'id'));
+        sort($deals);
+
+        return md5(json_encode([(int)$bill->cms_company_id, (int)$bill->cms_user_id, $deals, $items]));
+    }
+
+    /**
+     * Записать основание в счёт. Вызывает счёт после своего сохранения: при создании
+     * ($issued) основание записывается всегда — и пустое тоже: счёт, выставленный до
+     * подписания договора, остаётся с основанием «счёт». При изменении записывается
+     * заново, только если у счёта есть запись и состав счёта изменился; счёт без записи
+     * (выставлен до этого правила) остаётся без неё.
+     *
+     * @param ShopBill $bill
+     * @param bool $issued счёт только что создан
+     * @return bool запись сделана
+     */
+    public static function fix(ShopBill $bill, $issued = false)
+    {
+        if (!static::hasRecordColumn() || !$bill->id || !class_exists(self::CONTRACT_CLASS)) {
+            return false;
+        }
+        // Строки и услуги — из базы: у сохраняемой записи связи могут быть прежними.
+        $fresh = ShopBill::findOne((int)$bill->id);
+        if (!$fresh) {
+            return false;
+        }
+        $signature = static::signature($fresh);
+        if (!$issued) {
+            $record = static::recorded($fresh);
+            if (!$record || $record['sig'] === $signature) {
+                return false;
+            }
+        }
+        static::write($bill, $fresh, $signature);
+
+        return true;
+    }
+
+    /**
+     * «Обновить основание» в карточке счёта: записать основание по текущему состоянию
+     * договоров — для счёта, выставленного до подписания договора, и для счёта без записи.
+     *
+     * @param ShopBill $bill
+     * @return array before, after — основание одной строкой до и после (пусто — счёт без основания-договора); changed (bool)
+     */
+    public static function refresh(ShopBill $bill)
+    {
+        $before = static::billText($bill);
+        if (!static::hasRecordColumn() || !$bill->id) {
+            return ['before' => $before, 'after' => $before, 'changed' => false];
+        }
+        $fresh = ShopBill::findOne((int)$bill->id);
+        static::write($bill, $fresh, static::signature($fresh));
+        $after = static::billText($bill);
+
+        return ['before' => $before, 'after' => $after, 'changed' => $before !== $after];
+    }
+
+    /**
+     * Основание счёта для карточки сотрудника: договоры, которые он видит, — текстом,
+     * остальные только считаются (недоступный договор в интерфейсе не называется, хотя
+     * в самом счёте печатается).
+     *
+     * @param ShopBill $bill
+     * @param \skeeks\cms\models\User|null $user по умолчанию — текущий сотрудник
+     * @return array text (видимые договоры одной строкой), hidden (сколько не названо),
+     *               total (всего договоров в основании), recorded (bool), at (когда записано|null)
+     */
+    public static function cardBasis(ShopBill $bill, $user = null)
+    {
+        $basis = static::billBasis($bill);
+        $result = ['text' => '', 'hidden' => 0, 'total' => count($basis['rows']), 'recorded' => $basis['recorded'], 'at' => $basis['at']];
+        if (!$basis['rows'] || ($user === null && (!\Yii::$app->has('user') || \Yii::$app->user->isGuest))) {
+            $result['hidden'] = $result['total'];
+
+            return $result;
+        }
+        $class = self::CONTRACT_CLASS;
+        $ids = array_filter(ArrayHelper::getColumn($basis['rows'], 'id'));
+        $seen = $ids ? $class::find()->forManager($user)->select($class::tableName().'.id')->andWhere([$class::tableName().'.id' => $ids])->column() : [];
+        $seen = array_flip(array_map('intval', $seen));
+        $visible = [];
+        foreach ($basis['rows'] as $row) {
+            if (isset($seen[$row['id']])) {
+                $visible[] = $row;
+            } else {
+                $result['hidden']++;
+            }
+        }
+        $result['text'] = static::text($visible);
+
+        return $result;
+    }
+
+    /**
+     * @param ShopBill $bill  запись, с которой работает вызывающий: получает новое значение
+     * @param ShopBill $fresh она же, перечитанная из базы
+     * @param string $signature
+     */
+    protected static function write(ShopBill $bill, ShopBill $fresh, $signature)
+    {
+        $live = static::live($fresh);
+        $value = json_encode(['at' => time(), 'sig' => $signature, 'kind' => $live['kind'], 'rows' => $live['rows']], JSON_UNESCAPED_UNICODE);
+        // Мимо save(): запись основания — не правка счёта сотрудником, в ленте «Изменение данных» её нет.
+        ShopBill::updateAll([self::COLUMN => $value], ['id' => (int)$bill->id]);
+        if ($bill->hasAttribute(self::COLUMN)) {
+            $bill->setAttribute(self::COLUMN, $value);
+            $bill->setOldAttribute(self::COLUMN, $value);
+        }
     }
 
     /**
@@ -304,6 +587,15 @@ class BillContracts
                 $ids[(int)$row['contract']->id] = (int)$row['contract']->id;
             }
         }
+        // Счёт с записанным основанием: договоры записи показываются тоже (услуга могла
+        // с тех пор сменить договор), а пометка говорит о записи, а не о текущем состоянии.
+        $written = $record instanceof ShopBill ? static::recorded($record) : null;
+        $writtenIds = [];
+        foreach ($written ? $written['rows'] : [] as $row) {
+            if ($row['id']) {
+                $writtenIds[$row['id']] = $ids[$row['id']] = $row['id'];
+            }
+        }
         if (!$ids) {
             return [];
         }
@@ -312,9 +604,18 @@ class BillContracts
         $seen = ArrayHelper::index($class::find()->forManager($user)->andWhere([$class::tableName().'.id' => $ids])->all(), 'id');
         $result = [];
         foreach ($ids as $id) {
-            if (isset($seen[$id])) {
-                $result[] = ['contract' => $seen[$id], 'note' => static::notBasisReason($seen[$id])];
+            if (!isset($seen[$id])) {
+                continue;
             }
+            $note = static::notBasisReason($seen[$id]);
+            if ($written) {
+                if (isset($writtenIds[$id])) {
+                    $note = $note === '' ? '' : 'Основание записано при выставлении счёта и печатается (сейчас договор: '.mb_strtolower($seen[$id]->getStateName()).')';
+                } elseif ($note === '') {
+                    $note = 'В этом счёте не печатается: счёт выставлен раньше, чем договор стал основанием. Нажмите «Обновить основание»';
+                }
+            }
+            $result[] = ['contract' => $seen[$id], 'note' => $note];
         }
 
         return $result;
