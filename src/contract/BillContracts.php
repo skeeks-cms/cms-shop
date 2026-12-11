@@ -713,29 +713,108 @@ class BillContracts
     /** Служебный ключ `document_data`: договоры-источники основания, записанного в документ. */
     const SOURCE_KEY = 'basis_source';
 
+    /** Состояния источников основания документа ({@see documentSource()}). */
+    const SOURCE_KNOWN = 'known';
+    const SOURCE_MANUAL = 'manual';
+    const SOURCE_UNKNOWN = 'unknown';
+
     /**
      * Договоры-источники основания, записанного в документ (шаг Д1-13). Документ хранит
      * их id рядом со снимком основания: по ним, а не по нынешним счетам и услугам,
      * решается, кому можно назвать записанные номер и дату, — услугу потом могут
      * перевести на другой договор, а основание счёта пересчитать.
      *
+     * Три состояния различаются явно и записаны в ключе (шаг Д1-14) — пустой перечень сам
+     * по себе ничего не значит:
+     * - SOURCE_KNOWN — источники известны: перечень id договоров;
+     * - SOURCE_MANUAL — договоров-источников нет: основание введено вручную (или основания-
+     *   договора в документе нет вовсе);
+     * - SOURCE_UNKNOWN — источник неизвестен: документ записан до правила и по нынешним
+     *   связям его договор не установлен. Так же читается ключ без состояния с пустым
+     *   перечнем (записан шагом Д1-13) и отсутствие ключа.
+     *
      * @param ShopDocument $document
      * @param mixed $documentData данные, из которых читать (по умолчанию — данные документа)
-     * @return array|null ['ids' => int[]] — источники известны (пустой перечень: основание
-     *                    введено вручную, договоров-источников нет); null — источник неизвестен
-     *                    (документ записан до этого правила)
+     * @return array|null ['state' => SOURCE_KNOWN, 'ids' => int[]] | ['state' => SOURCE_MANUAL, 'ids' => []];
+     *                    null — источник неизвестен
      */
     public static function documentSource(ShopDocument $document, $documentData = null)
     {
         foreach ([$documentData, $document->document_data, $document->getOldAttribute('document_data')] as $data) {
             $data = is_string($data) ? json_decode($data, true) : $data;
             $source = is_array($data) ? ArrayHelper::getValue($data, self::SOURCE_KEY) : null;
-            if (is_array($source) && is_array(ArrayHelper::getValue($source, 'ids'))) {
-                return ['ids' => array_values(array_unique(array_filter(array_map('intval', $source['ids']))))];
+            if (!is_array($source)) {
+                continue;
             }
+            $ids = array_values(array_unique(array_filter(array_map('intval', (array)ArrayHelper::getValue($source, 'ids', [])))));
+            $state = (string)ArrayHelper::getValue($source, 'state');
+            if ($state === self::SOURCE_MANUAL) {
+                return ['state' => self::SOURCE_MANUAL, 'ids' => []];
+            }
+            // Ключ без состояния (шаг Д1-13) с перечнем — известные источники; без перечня — неизвестно.
+            if ($ids && ($state === self::SOURCE_KNOWN || $state === '')) {
+                return ['state' => self::SOURCE_KNOWN, 'ids' => $ids];
+            }
+
+            return null;
         }
 
         return null;
+    }
+
+    /**
+     * Значение служебного ключа источников для записи в документ.
+     *
+     * @param string $state SOURCE_*
+     * @param int[] $ids
+     * @return array
+     */
+    public static function sourceValue($state, array $ids = [])
+    {
+        $ids = array_values(array_unique(array_filter(array_map('intval', $ids))));
+        if ($state === self::SOURCE_KNOWN && !$ids) {
+            $state = self::SOURCE_UNKNOWN;
+        }
+
+        return ['state' => $state, 'ids' => $state === self::SOURCE_KNOWN ? $ids : []];
+    }
+
+    /**
+     * Подтверждённые источники основания документа, записанного до явных состояний: каждая
+     * запись основания (номер и дата) должна найти свой договор — иначе источников нет.
+     * Прежний перечень id принимается, только если его договоры покрывают все записи
+     * основания (шаг Д1-13 сохранял и неполное совпадение: у основания из двух договоров,
+     * один из которых без номера, оставался один id); не покрывают — источник ищется по
+     * нынешним счетам и услугам документа, и тоже только при полном совпадении.
+     *
+     * @param ShopDocument $document
+     * @param array $stored {@see storedContractBasis()}
+     * @param int[] $ids прежний перечень источников
+     * @return int[]|null полный перечень источников; null — источник не установлен
+     */
+    public static function confirmedSource(ShopDocument $document, array $stored, array $ids = [])
+    {
+        $ids = array_values(array_unique(array_filter(array_map('intval', $ids))));
+        $class = self::CONTRACT_CLASS;
+        if ($ids && class_exists($class)) {
+            $candidates = [];
+            foreach ($class::findAll($ids) as $contract) {
+                $candidates[] = ['id' => (int)$contract->id] + array_intersect_key(static::baseRow($contract), ['number' => 1, 'date' => 1]);
+            }
+            $match = static::matchSource($stored, $candidates);
+            if ($match['complete'] && $match['ids']) {
+                return $match['ids'];
+            }
+        }
+        $match = static::matchSource($stored, static::sourceCandidates($document));
+
+        return $match['complete'] && $match['ids'] ? $match['ids'] : null;
+    }
+
+    /** «Договор №…» или «Договор от …» — основание одной строкой (накладная) называет договор. */
+    public static function namesContract($text)
+    {
+        return is_string($text) && (bool)preg_match('~'.preg_quote(self::BASE_NAME, '~').'\s*(№|от\s)~ui', $text);
     }
 
     /**
@@ -764,7 +843,7 @@ class BillContracts
                     $rows[] = ['number' => trim((string)ArrayHelper::getValue($row, 'number')), 'date' => trim((string)ArrayHelper::getValue($row, 'date'))];
                 }
             }
-            if (isset($values['base_document']) && is_string($values['base_document']) && mb_stripos($values['base_document'], self::BASE_NAME.' №') !== false) {
+            if (isset($values['base_document']) && static::namesContract($values['base_document'])) {
                 $text[] = $values['base_document'];
             }
         }
@@ -826,7 +905,13 @@ class BillContracts
         foreach ($stored['rows'] as $row) {
             $found = false;
             foreach ($candidates as $candidate) {
-                if ($row['number'] !== '' && $row['number'] === trim((string)$candidate['number']) && $same($row['date'], $candidate['date'])) {
+                $number = trim((string)$candidate['number']);
+                $date = trim((string)$candidate['date']);
+                // Договор без номера узнаётся только по дате — тогда она должна быть у обоих и совпасть.
+                $matched = $row['number'] !== ''
+                    ? $row['number'] === $number && $same($row['date'], $date)
+                    : $number === '' && $row['date'] !== '' && $date !== '' && strtotime($row['date']) === strtotime($date);
+                if ($matched) {
                     $ids[(int)$candidate['id']] = (int)$candidate['id'];
                     $found = true;
                 }
@@ -837,7 +922,11 @@ class BillContracts
             $found = false;
             foreach ($candidates as $candidate) {
                 $number = trim((string)$candidate['number']);
-                if ($number !== '' && preg_match('~№\s*'.preg_quote($number, '~').'(?![\p{L}\p{N}/_.\-])~u', $text)) {
+                $time = trim((string)$candidate['date']) !== '' ? strtotime((string)$candidate['date']) : false;
+                $matched = $number !== ''
+                    ? (bool)preg_match('~№\s*'.preg_quote($number, '~').'(?![\p{L}\p{N}/_.\-])~u', $text)
+                    : $time && mb_strpos($text, 'от '.date('d.m.Y', $time)) !== false && mb_strpos($text, '№') === false;
+                if ($matched) {
                     $ids[(int)$candidate['id']] = (int)$candidate['id'];
                     $found = true;
                 }
@@ -877,15 +966,16 @@ class BillContracts
             return [$documentData, false];
         }
         $guest = $user === null && (!\Yii::$app->has('user') || \Yii::$app->user->isGuest);
+        if ($source !== null && $source['state'] === self::SOURCE_MANUAL) {
+            return [$documentData, false];
+        }
         if ($source === null) {
+            // Источник неизвестен: только договоры нынешних связей, с которыми записанное совпало целиком.
             // Новый, ещё не сохранённый документ из счёта несёт счета в своих полях.
             $match = static::matchSource($stored, static::sourceCandidates($document, $document->isNewRecord ? $document->clientBills() : null));
-            $ids = $match['complete'] ? $match['ids'] : null;
+            $ids = $match['complete'] && $match['ids'] ? $match['ids'] : null;
         } else {
             $ids = $source['ids'];
-        }
-        if ($ids === []) {
-            return [$documentData, false];
         }
         if ($ids === null) {
             $viewer = $guest ? null : ($user ?: \Yii::$app->user->identity);
@@ -921,8 +1011,8 @@ class BillContracts
                 $documentData[$section]['base_document_number'] = '';
                 $documentData[$section]['base_document_date'] = '';
             }
-            // Основание одной строкой (накладная): «Договор №… от …».
-            if (isset($values['base_document']) && is_string($values['base_document']) && mb_stripos($values['base_document'], self::BASE_NAME.' №') !== false) {
+            // Основание одной строкой (накладная): «Договор №… от …», у договора без номера — «Договор от …».
+            if (isset($values['base_document']) && static::namesContract($values['base_document'])) {
                 $documentData[$section]['base_document'] = '';
             }
         }

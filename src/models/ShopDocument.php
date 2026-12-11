@@ -125,10 +125,56 @@ class ShopDocument extends \skeeks\cms\base\ActiveRecord
                 'class'  => HasJsonFieldsBehavior::class,
                 'fields' => ['external_data', 'document_data'],
             ],
-            CmsLogBehavior::class => [
-                'class' => CmsLogBehavior::class,
-            ],
+            // Журнал изменений: основание-договор (номер, дата, перечень, строка накладной) и служебные
+            // источники в `cms_log` не пишутся вовсе — запись читают лента документа и API журнала, а договор
+            // их читателю может быть недоступен. Изменение основания отмечается фактом без значений (Д1-14).
+            // Со старым ядром (без фильтров значений) данные документа в журнал не пишутся совсем.
+            CmsLogBehavior::class => ['class' => CmsLogBehavior::class] + (property_exists(CmsLogBehavior::class, 'log_value_filters') ? [
+                'log_value_filters' => ['document_data' => [static::class, 'documentDataForLog']],
+                'log_extra_changes' => [static::class, 'basisChangeForLog'],
+            ] : ['no_log_fields' => ['document_data']]),
         ]);
+    }
+
+    /**
+     * Данные документа для журнала изменений: без основания-договора и без служебных
+     * источников (contract\BillContracts::withoutContractBasis()).
+     *
+     * @param mixed $value значение `document_data` — массив или строка JSON
+     * @return mixed
+     */
+    public static function documentDataForLog($value)
+    {
+        $data = is_string($value) ? json_decode($value, true) : $value;
+        if (!is_array($data)) {
+            return $value;
+        }
+        unset($data[BillContracts::SOURCE_KEY]);
+
+        return BillContracts::withoutContractBasis($data);
+    }
+
+    /**
+     * Запись журнала о том, что основание-договор документа изменилось, — факт без значений.
+     *
+     * @param array $changedAttributes прежние значения изменённых атрибутов
+     * @param ShopDocument $document
+     * @return array
+     */
+    public static function basisChangeForLog(array $changedAttributes, $document)
+    {
+        if (!array_key_exists('document_data', $changedAttributes)) {
+            return [];
+        }
+        $old = $changedAttributes['document_data'];
+        $old = is_string($old) ? json_decode($old, true) : $old;
+        $new = $document->document_data;
+        $new = is_string($new) ? json_decode($new, true) : $new;
+        if (BillContracts::storedContractBasis($old) == BillContracts::storedContractBasis($new)) {
+            return [];
+        }
+
+        return ['document_basis' => ['name' => 'Основание-договор', 'value' => 'изменено', 'as_text' => 'изменено', 'old_value' => null, 'old_as_text' => null]];
     }
 
     public function init()
@@ -973,7 +1019,10 @@ class ShopDocument extends \skeeks\cms\base\ActiveRecord
     {
         unset($data[BillContracts::SOURCE_KEY]);
         if (!$this->isNewRecord) {
-            $source = BillContracts::documentSource($this, $this->getOldAttribute('document_data'));
+            // Прежнее значение ключа — как записано (в том числе «источник неизвестен»).
+            $old = $this->getOldAttribute('document_data');
+            $old = is_string($old) ? json_decode($old, true) : $old;
+            $source = is_array($old) && is_array(ArrayHelper::getValue($old, BillContracts::SOURCE_KEY)) ? $old[BillContracts::SOURCE_KEY] : null;
             if ($this->clientChanged()) {
                 $data = BillContracts::withoutContractBasis($data);
                 foreach ($data as $section => $values) {
@@ -981,7 +1030,7 @@ class ShopDocument extends \skeeks\cms\base\ActiveRecord
                         $data[$section]['base_document_name'] = '';
                     }
                 }
-                $source = ['ids' => []];
+                $source = BillContracts::sourceValue(BillContracts::SOURCE_MANUAL);
             }
             if ($source !== null) {
                 $data[BillContracts::SOURCE_KEY] = $source;
@@ -1014,7 +1063,20 @@ class ShopDocument extends \skeeks\cms\base\ActiveRecord
                 $data['waybill']['base_document'] = BillContracts::text($rows);
             }
         }
-        // У документа без счетов кандидаты — договоры его услуг.
+        // Источники. Договоры основания счетов переносятся по id из записи основания счёта (а не узнаются по
+        // номеру: договор бывает без номера) — если в документе записано основание-договор. Остальное —
+        // договоры его счетов и услуг, чьи номер и дата записаны; не нашлось ничего — основание введено вручную.
+        $stored = BillContracts::storedContractBasis($data);
+        $ids = [];
+        if ($stored['rows'] || $stored['text']) {
+            foreach ($bills as $bill) {
+                foreach (BillContracts::billBasis($bill)['rows'] as $row) {
+                    if ($row['id']) {
+                        $ids[] = (int)$row['id'];
+                    }
+                }
+            }
+        }
         $candidates = BillContracts::sourceCandidates($this, array_values($bills));
         if (!$bills) {
             $dealIds = [];
@@ -1030,7 +1092,16 @@ class ShopDocument extends \skeeks\cms\base\ActiveRecord
                 }
             }
         }
-        $data[BillContracts::SOURCE_KEY] = ['ids' => BillContracts::matchSource(BillContracts::storedContractBasis($data), $candidates)['ids']];
+        // С набранным вручную сопоставляются только договоры, которые видит сотрудник: иначе, подбирая номер,
+        // он по скрытому основанию узнал бы, что угадал номер недоступного ему договора.
+        if ($candidates && \Yii::$app->has('user') && \Yii::$app->user instanceof \yii\web\User && !\Yii::$app->user->isGuest) {
+            $class = BillContracts::CONTRACT_CLASS;
+            $seen = array_flip(array_map('intval', $class::find()->forManager()->select($class::tableName().'.id')
+                ->andWhere([$class::tableName().'.id' => array_column($candidates, 'id')])->column()));
+            $candidates = array_values(array_filter($candidates, static fn($candidate) => isset($seen[(int)$candidate['id']])));
+        }
+        $ids = array_merge($ids, BillContracts::matchSource($stored, $candidates)['ids']);
+        $data[BillContracts::SOURCE_KEY] = BillContracts::sourceValue($ids ? BillContracts::SOURCE_KNOWN : BillContracts::SOURCE_MANUAL, $ids);
 
         return $data;
     }

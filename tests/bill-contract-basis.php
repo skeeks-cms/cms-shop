@@ -677,7 +677,7 @@ try {
         'Д1-13: после пересчёта счёта сотруднику без доступа к исходному договору номер и дата основания УПД не называются');
     [$data, $hidden] = $forUser($upd13, $stand->admin);
     $stand->check(!$hidden && $data['upd']['base_document_number'] === 'БК-13-ЧУЖОЙ', 'Д1-13: администратору основание отдаётся');
-    $stand->check(BillContracts::documentSource($upd13) === ['ids' => [(int)$c13->id]], 'Д1-13: документ из счёта хранит id договора-источника основания');
+    $stand->check(BillContracts::documentSource($upd13) === ['state' => BillContracts::SOURCE_KNOWN, 'ids' => [(int)$c13->id]], 'Д1-13: документ из счёта хранит id договора-источника основания');
     $stand->check(!array_key_exists(BillContracts::SOURCE_KEY, (array)$upd13->toArray()['document_data']) && !array_key_exists(BillContracts::SOURCE_KEY, $forUser($upd13, $stand->admin)[0]),
         'Д1-13: служебные источники в выдачу документа (toArray, API) не попадают');
     // The source is replaced by another contract the employee sees: the stored number is of the first one.
@@ -720,13 +720,13 @@ try {
     $forged[BillContracts::SOURCE_KEY] = ['ids' => []];
     $posted->document_data = $forged;
     $posted->comment_after = 'правка с подменой источников';
-    $stand->check($posted->save() && BillContracts::documentSource($reload($upd13)) === ['ids' => [(int)$c13->id]], 'Д1-13: источники из запроса не принимаются ('.$json($posted->errors).')');
+    $stand->check($posted->save() && BillContracts::documentSource($reload($upd13)) === ['state' => BillContracts::SOURCE_KNOWN, 'ids' => [(int)$c13->id]], 'Д1-13: источники из запроса не принимаются ('.$json($posted->errors).')');
     $posted = $reload($upd13);
     $plain = (array)$posted->document_data;
     unset($plain[BillContracts::SOURCE_KEY]);
     $posted->document_data = $plain;
     $posted->comment_after = 'правка формой без служебного ключа';
-    $stand->check($posted->save() && BillContracts::documentSource($reload($upd13)) === ['ids' => [(int)$c13->id]], 'Д1-13: форма без служебного ключа источники не стирает');
+    $stand->check($posted->save() && BillContracts::documentSource($reload($upd13)) === ['state' => BillContracts::SOURCE_KNOWN, 'ids' => [(int)$c13->id]], 'Д1-13: форма без служебного ключа источники не стирает');
     // A document made before this rule: the source is unknown.
     $dropSource = static function (ShopDocument $doc) use ($db) {
         $data = (array)ShopDocument::findOne((int)$doc->id)->document_data;
@@ -751,7 +751,7 @@ try {
     $sourceMigration = new m261211_170000__update_shop_document__basis_source(['db' => $db, 'compact' => true]);
     $sourceMigration->safeUp();
     $sourceMigration->safeUp();
-    $stand->check(BillContracts::documentSource($reload($updLive13)) === ['ids' => [(int)$cOwn13->id]] && BillContracts::documentSource($reload($upd13)) === null
+    $stand->check(BillContracts::documentSource($reload($updLive13)) === ['state' => BillContracts::SOURCE_KNOWN, 'ids' => [(int)$cOwn13->id]] && BillContracts::documentSource($reload($upd13)) === null
         && BillContracts::documentSource($reload($updOwn13)) === null,
         'Д1-13: миграция записывает источник, пока связь цела и номер совпадает; неоднозначное и потерянное не угадывает (повтор ничего не меняет)');
     // A basis typed by hand: the document has and had no contracts.
@@ -763,7 +763,7 @@ try {
     $manual->seller_contractor_id = $seller ? $seller->id : null;
     $manual->buyer_contractor_id = $buyer->id;
     $manual->document_data = ['upd' => ['base_document_name' => 'Договор', 'base_document_number' => 'РУЧНОЙ-13', 'base_document_date' => '2026-01-15']];
-    $stand->check($manual->save() && BillContracts::documentSource($reload($manual)) === ['ids' => []], 'Д1-13: основание, введённое вручную, — источников-договоров нет, и это записано ('.$json($manual->errors).')');
+    $stand->check($manual->save() && BillContracts::documentSource($reload($manual)) === ['state' => BillContracts::SOURCE_MANUAL, 'ids' => []], 'Д1-13: основание, введённое вручную, — источников-договоров нет, и это записано ('.$json($manual->errors).')');
     [$data, $hidden] = $forUser($reload($manual), $stand->worker);
     $stand->check(!$hidden && $data['upd']['base_document_number'] === 'РУЧНОЙ-13', 'Д1-13: ручное основание остаётся видимым');
     // A new document whose form did not send the basis (it is hidden from its employee): taken from the bill.
@@ -778,7 +778,7 @@ try {
     $prefilled->status = ShopDocument::STATUS_ISSUED;
     $stand->check($prefilled->save() && $reload($prefilled)->document_data['upd']['base_document_number'] === 'БК-13-ЧУЖОЙ'
         && $reload($prefilled)->document_data['waybill']['base_document'] === 'Договор №БК-13-ЧУЖОЙ от 01.10.2026'
-        && BillContracts::documentSource($reload($prefilled)) === ['ids' => [(int)$c13->id]],
+        && BillContracts::documentSource($reload($prefilled)) === ['state' => BillContracts::SOURCE_KNOWN, 'ids' => [(int)$c13->id]],
         'Д1-13: новый документ, форма которого основание не прислала, получает основание счёта и его источник ('.$json($prefilled->errors).')');
 
     // ---------------------------------------------------------------- Д1-13, п. 2: смена клиента сохранённого документа
@@ -806,14 +806,14 @@ try {
     $free->deals = [(int)$s132->id];
     $free->document_data = ['upd' => ['base_document_name' => 'Договор', 'base_document_number' => 'БК-13-КЛИЕНТ', 'base_document_date' => '2026-10-05'],
         'waybill' => ['base_document' => 'Договор №БК-13-КЛИЕНТ от 05.10.2026']];
-    $stand->check($free->save() && BillContracts::documentSource($reload($free)) === ['ids' => [(int)$c132->id]], 'заготовка: документ без счетов с основанием — договором своей услуги ('.$json($free->errors).')');
+    $stand->check($free->save() && BillContracts::documentSource($reload($free)) === ['state' => BillContracts::SOURCE_KNOWN, 'ids' => [(int)$c132->id]], 'заготовка: документ без счетов с основанием — договором своей услуги ('.$json($free->errors).')');
     $moved = $reload($free);
     $moved->cms_company_id = $otherClient->id;
     $moved->buyer_contractor_id = $otherBuyer->id;
     $saved = $moved->save();
     $after = $reload($free);
     $stand->check($saved && (int)$after->cms_company_id === (int)$otherClient->id && mb_strpos($json($after->document_data), 'БК-13-КЛИЕНТ') === false
-        && BillContracts::documentSource($after) === ['ids' => []], 'Д1-13: документ без счетов переносится, записанное основание-договор прежнего клиента очищено ('.$json($moved->errors).')');
+        && BillContracts::documentSource($after) === ['state' => BillContracts::SOURCE_MANUAL, 'ids' => []], 'Д1-13: документ без счетов переносится, записанное основание-договор прежнего клиента очищено ('.$json($moved->errors).')');
     $xmlMoved = mb_convert_encoding((new FnsUpdXmlGenerator($after))->generate(), 'UTF-8', 'Windows-1251');
     $stand->check(mb_strpos($updPrint($after), 'БК-13-КЛИЕНТ') === false && mb_strpos($act($after), 'БК-13-КЛИЕНТ') === false && mb_strpos($xmlMoved, 'БК-13-КЛИЕНТ') === false
         && $after->contractBasisText() === '', 'Д1-13: печать УПД, акта и XML перенесённого документа договор прежнего клиента не называют');
@@ -825,6 +825,251 @@ try {
     $stand->check($mixed13->save() && count($reload($mixed13)->bills) === 1, 'Д1-13: прежняя смешанная связь не чинится и сохранению без смены клиента не мешает ('.$json($mixed13->errors).')');
     [$data, $hidden] = $forUser($reload($mixed13), $stand->worker);
     $stand->check($hidden && mb_strpos($json($data), 'БК-13-КЛИЕНТ') === false, 'Д1-13: у такого документа номер договора другой компании сотруднику без доступа не отдаётся');
+
+    // ---------------------------------------------------------------- Д1-14, п. 2: договор без номера
+    $cNoNumber = $signed($contract('', ['contract_date' => '2026-11-03']));
+    $sNoNumber = $deal('Услуга по договору без номера', $cNoNumber);
+    $billNoNumber = $issue([$sNoNumber], [$row('Строка', $sNoNumber)]);
+    $stand->check(BillContracts::recorded($billNoNumber)['rows'][0]['id'] === (int)$cNoNumber->id && BillContracts::recorded($billNoNumber)['rows'][0]['number'] === '',
+        'заготовка: счёт по договору без номера — в записи основания id договора, номера нет');
+    $updNoNumber = $document($billNoNumber, ShopDocument::TYPE_UPD);
+    $stand->check($updNoNumber->document_data['upd']['base_document_number'] === '' && $updNoNumber->document_data['upd']['base_document_date'] === '2026-11-03'
+        && $updNoNumber->document_data['waybill']['base_document'] === 'Договор от 03.11.2026', 'заготовка: в УПД — дата договора без номера, в накладной «Договор от …»');
+    $stand->check(BillContracts::documentSource($updNoNumber) === ['state' => BillContracts::SOURCE_KNOWN, 'ids' => [(int)$cNoNumber->id]],
+        'Д1-14: источник УПД по договору без номера перенесён из основания счёта по id');
+    [$data, $hidden] = $forUser($updNoNumber, $stand->worker);
+    $stand->check($hidden && mb_strpos($json($data), '2026-11-03') === false && mb_strpos($json($data), '03.11.2026') === false && mb_strpos($json($data), BillContracts::SOURCE_KEY) === false,
+        'Д1-14: дата договора без номера сотруднику без доступа не отдаётся (УПД и строка накладной)');
+    [$data, $hidden] = $forUser($updNoNumber, $stand->admin);
+    $stand->check(!$hidden && $data['upd']['base_document_date'] === '2026-11-03', 'Д1-14: администратору дата отдаётся');
+    $stand->check(mb_strpos($updPrint($updNoNumber), 'от 03.11.2026') !== false, 'Д1-14: печать УПД дату договора сохраняет');
+    $cNoNumberOwn = $signed($contract('', ['contract_date' => '2026-11-04', 'worker_id' => $stand->worker->id]));
+    $sNoNumberOwn = $deal('Услуга по своему договору без номера', $cNoNumberOwn);
+    $updNoNumberOwn = $document($issue([$sNoNumberOwn], [$row('Строка', $sNoNumberOwn)]), ShopDocument::TYPE_UPD);
+    [$data, $hidden] = $forUser($updNoNumberOwn, $stand->worker);
+    $stand->check(!$hidden && $data['upd']['base_document_date'] === '2026-11-04', 'Д1-14: сотруднику с доступом к договору без номера дата отдаётся');
+    // Several contracts, one of them without a number.
+    $sMixA = $deal('Услуга: договор без номера', $cNoNumber);
+    $sMixB = $deal('Услуга: свой договор с номером', $cOwn13);
+    $updMix = $document($issue([$sMixA, $sMixB], [$row('Строка 1', $sMixA), $row('Строка 2', $sMixB)]), ShopDocument::TYPE_UPD);
+    $ids = BillContracts::documentSource($updMix)['ids'];
+    sort($ids);
+    $expected = [(int)$cNoNumber->id, (int)$cOwn13->id];
+    sort($expected);
+    [$data, $hidden] = $forUser($updMix, $stand->worker);
+    $stand->check($ids === $expected && $hidden && mb_strpos($json($data), '2026-11-03') === false && mb_strpos($json($data), 'БК-13-СВОЙ') === false,
+        'Д1-14: перечень из договора с номером и договора без номера — источники оба, сотруднику, который видит не все, не называется ни один');
+    // Neither a number nor a date: nothing of the contract is stored, nothing is hidden.
+    $cBare = $signed($contract('', ['contract_date' => null]));
+    $sBare = $deal('Услуга по договору без номера и даты', $cBare);
+    $updBare = $document($issue([$sBare], [$row('Строка', $sBare)]), ShopDocument::TYPE_UPD);
+    [$data, $hidden] = $forUser($updBare, $stand->worker);
+    $stand->check($updBare->document_data['upd']['base_document_number'] === '' && $updBare->document_data['upd']['base_document_date'] === '' && !$hidden
+        && mb_strpos($json($data), BillContracts::SOURCE_KEY) === false, 'Д1-14: договор без номера и даты — в документе нет его реквизитов, скрывать нечего, id не отдаётся');
+    // A date typed by hand stays a manual basis.
+    $manualDate = new ShopDocument();
+    $manualDate->type = ShopDocument::TYPE_UPD;
+    $manualDate->status = ShopDocument::STATUS_ISSUED;
+    $manualDate->cms_company_id = $company->id;
+    $manualDate->currency_code = 'RUB';
+    $manualDate->seller_contractor_id = $seller ? $seller->id : null;
+    $manualDate->buyer_contractor_id = $buyer->id;
+    $manualDate->document_data = ['upd' => ['base_document_name' => 'Договор', 'base_document_number' => '', 'base_document_date' => '2026-02-20']];
+    $stand->check($manualDate->save() && BillContracts::documentSource($reload($manualDate)) === ['state' => BillContracts::SOURCE_MANUAL, 'ids' => []]
+        && !$forUser($reload($manualDate), $stand->worker)[1], 'Д1-14: дата основания, введённая вручную (договоров у документа нет), остаётся видимой ('.$json($manualDate->errors).')');
+    // Documents written by step Д1-13: an empty list without a state is not «введено вручную».
+    $toStep13 = static function (ShopDocument $doc, ?array $source) use ($db) {
+        $data = (array)ShopDocument::findOne((int)$doc->id)->document_data;
+        unset($data[BillContracts::SOURCE_KEY]);
+        if ($source !== null) {
+            $data[BillContracts::SOURCE_KEY] = $source;
+        }
+        $db->createCommand()->update('shop_document', ['document_data' => json_encode($data, JSON_UNESCAPED_UNICODE)], ['id' => $doc->id])->execute();
+    };
+    $toStep13($updNoNumber, ['ids' => []]);
+    $step13 = $reload($updNoNumber);
+    [$data, $hidden] = $forUser($step13, $stand->worker);
+    $stand->check(BillContracts::documentSource($step13) === null && $hidden && mb_strpos($json($data), '2026-11-03') === false,
+        'Д1-14: документ шага Д1-13 с пустым перечнем источников при основании-договоре — источник неизвестен, а не «ручной ввод»: дата скрыта');
+    $sLost = $deal('Услуга, которую потом переведут', $cNoNumber);
+    $billLost = $issue([$sLost], [$row('Строка', $sLost)]);
+    $updLost = $document($billLost, ShopDocument::TYPE_UPD);
+    $unlink($sLost, $billLost);
+    $toStep13($updLost, ['ids' => []]);
+    $bareOld = $document($issue([$sF], [$row('Строка без договора-основания')]), ShopDocument::TYPE_ACT);
+    $db->createCommand()->update('shop_document', ['document_data' => json_encode(['upd' => ['base_document_name' => 'Счет', 'base_document_number' => '1', 'base_document_date' => '2026-01-01']])], ['id' => $bareOld->id])->execute();
+    require_once Yii::getAlias('@skeeks/cms/shop/migrations/m261211_180000__update_shop_document__basis_source_state.php');
+    $stateMigration = new m261211_180000__update_shop_document__basis_source_state(['db' => $db, 'compact' => true]);
+    $stateMigration->safeUp();
+    $stateMigration->safeUp();
+    $rawState = static fn(ShopDocument $doc) => \yii\helpers\ArrayHelper::getValue((array)ShopDocument::findOne((int)$doc->id)->document_data, [BillContracts::SOURCE_KEY, 'state']);
+    $stand->check(BillContracts::documentSource($reload($updNoNumber)) === ['state' => BillContracts::SOURCE_KNOWN, 'ids' => [(int)$cNoNumber->id]]
+        && $rawState($updLost) === BillContracts::SOURCE_UNKNOWN && BillContracts::documentSource($reload($updLost)) === null
+        && $rawState($bareOld) === BillContracts::SOURCE_MANUAL,
+        'Д1-14: миграция — источник установлен по основанию счёта (договор без номера — по дате), потерянная связь — «источник неизвестен», без основания-договора — «договоров нет» (повтор ничего не меняет)');
+    [$data, $hidden] = $forUser($reload($updLost), $stand->worker);
+    $stand->check($hidden && mb_strpos($json($data), '2026-11-03') === false && !$forUser($reload($updLost), $stand->admin)[1],
+        'Д1-14: «источник неизвестен» — дата основания отдаётся только администратору');
+    $edited = $reload($updLost);
+    $edited->comment_after = 'правка документа с неизвестным источником';
+    $stand->check($edited->save() && $rawState($updLost) === BillContracts::SOURCE_UNKNOWN, 'Д1-14: правка такого документа состояние «источник неизвестен» сохраняет ('.$json($edited->errors).')');
+
+    // Четвёртая проверка: документ шага Д1-13 с двумя строками основания и одним id (неполное совпадение по
+    // номеру: второй договор без номера). Прежний перечень принимается только подтверждённым по каждой строке.
+    $mixedBill = static fn(string $suffix) => $issue([$a = $deal('Смешанный: без номера '.$suffix, $cNoNumber), $b = $deal('Смешанный: свой '.$suffix, $cOwn13)], [$row('Строка 1', $a), $row('Строка 2', $b)]);
+    $billKeep = $mixedBill('связи целы');
+    $mixKeep = $document($billKeep, ShopDocument::TYPE_UPD);
+    $billLostMix = $mixedBill('связи утрачены');
+    $mixLost = $document($billLostMix, ShopDocument::TYPE_UPD);
+    $stand->check(count($mixKeep->document_data['upd']['base_documents']) === 2 && count(BillContracts::documentSource($mixKeep)['ids']) === 2, 'заготовка: УПД по двум договорам — две строки основания, два источника');
+    $db->createCommand()->update('cms_deal', ['cms_contract_id' => null], ['id' => array_map(static fn($one) => (int)$one->id, ShopBill::findOne((int)$billLostMix->id)->deals)])->execute();
+    BillContracts::refresh(ShopBill::findOne((int)$billLostMix->id));
+    foreach ([$mixKeep, $mixLost] as $doc) {
+        $toStep13($doc, ['ids' => [(int)$cOwn13->id]]);
+    }
+    $stand->check($sees($cOwn13) && !$sees($cNoNumber), 'заготовка: сотруднику доступен только один из двух договоров — тот, чей id сохранил шаг Д1-13');
+    $stateMigration->safeUp();
+    $stateMigration->safeUp();
+    $ids = BillContracts::documentSource($reload($mixKeep))['ids'] ?? [];
+    sort($ids);
+    $stand->check($rawState($mixKeep) === BillContracts::SOURCE_KNOWN && $ids === $expected,
+        'четвёртая проверка: две строки и один старый id, связи целы — миграция записывает полный набор источников');
+    $stand->check($rawState($mixLost) === BillContracts::SOURCE_UNKNOWN && BillContracts::documentSource($reload($mixLost)) === null,
+        'четвёртая проверка: две строки и один старый id, связи утрачены — «источник неизвестен», а не «известны» по неполному перечню');
+    foreach (['связи целы' => $mixKeep, 'связи утрачены' => $mixLost] as $what => $doc) {
+        [$data, $hidden] = $forUser($reload($doc), $stand->worker);
+        $stand->check($hidden && mb_strpos($json($data), '2026-11-03') === false && mb_strpos($json($data), 'БК-13-СВОЙ') === false && ($data['upd']['base_documents'] ?? []) === [],
+            'четвёртая проверка ('.$what.'): сотруднику, которому доступен только один из двух договоров, не отдаётся ни одна строка основания');
+        $stand->check(!$forUser($reload($doc), $stand->admin)[1], 'четвёртая проверка ('.$what.'): администратору основание отдаётся');
+    }
+    // Записи, уже помеченные «известны» первой редакцией миграции: повторяемая перепроверка.
+    foreach ([$mixKeep, $mixLost] as $doc) {
+        $toStep13($doc, BillContracts::sourceValue(BillContracts::SOURCE_KNOWN, [(int)$cOwn13->id]));
+    }
+    [$data, $hidden] = $forUser($reload($mixKeep), $stand->worker);
+    $stand->check(!$hidden && mb_strpos($json($data), '2026-11-03') !== false, 'заготовка (проверка не пустая): после первой редакции миграции сотрудник получал дату второго договора');
+    require_once Yii::getAlias('@skeeks/cms/shop/migrations/m261211_210000__update_shop_document__basis_source_verify.php');
+    $verifyMigration = new m261211_210000__update_shop_document__basis_source_verify(['db' => $db, 'compact' => true]);
+    $verifyMigration->safeUp();
+    $verifyMigration->safeUp();
+    $ids = BillContracts::documentSource($reload($mixKeep))['ids'] ?? [];
+    sort($ids);
+    $stand->check($ids === $expected && $rawState($mixLost) === BillContracts::SOURCE_UNKNOWN && $forUser($reload($mixKeep), $stand->worker)[1] && $forUser($reload($mixLost), $stand->worker)[1]
+        && BillContracts::documentSource($reload($updNoNumber)) === ['state' => BillContracts::SOURCE_KNOWN, 'ids' => [(int)$cNoNumber->id]]
+        && BillContracts::documentSource($reload($updLive13)) === ['state' => BillContracts::SOURCE_KNOWN, 'ids' => [(int)$cOwn13->id]],
+        'четвёртая проверка: перепроверка уже помеченных — перечень дополнен по целым связям, по утраченным «источник неизвестен», верные записи не тронуты (повтор ничего не меняет)');
+
+    // ---------------------------------------------------------------- Д1-14, п. 1: журнал изменений документа
+    $logsOf = static fn($model): array => \skeeks\cms\models\CmsLog::find()->andWhere(['model_code' => $model->skeeksModelCode, 'model_id' => (int)$model->id])->orderBy(['id' => SORT_ASC])->all();
+    $logText = static fn(array $logs): string => json_encode(array_map(static fn($log) => [$log->log_type, $log->data, $log->comment, $log->model_as_text, $log->sub_model_as_text], $logs), JSON_UNESCAPED_UNICODE);
+    $cLog = $signed($contract('БК-14-ЖУРНАЛ', ['contract_date' => '2026-11-11']));
+    $sLog = $deal('Услуга для журнала', $cLog);
+    $billLog = $issue([$sLog], [$row('Строка', $sLog)]);
+    $updLog = $document($billLog, ShopDocument::TYPE_UPD);
+    $stand->check($updLog->document_data['upd']['base_document_number'] === 'БК-14-ЖУРНАЛ' && count($logsOf($updLog)) === 1, 'заготовка: УПД с договорным основанием, в журнале запись о создании');
+    $editLog = $reload($updLog);
+    $changedData = (array)$editLog->document_data;
+    $changedData['upd']['status'] = '1';
+    $editLog->document_data = $changedData;
+    $editLog->comment_after = 'правка для журнала';
+    $editLog->save();
+    $logs = $logsOf($updLog);
+    $text = $logText($logs);
+    $stand->check(count($logs) === 2 && mb_strpos($text, 'БК-14-ЖУРНАЛ') === false && mb_strpos($text, '2026-11-11') === false && mb_strpos($text, '11.11.2026') === false
+        && mb_strpos($text, BillContracts::SOURCE_KEY) === false, 'Д1-14: записи журнала УПД (создание и изменение) не хранят номер, дату основания и служебные источники');
+    $update = $logs[1]->data;
+    $stand->check(isset($update['comment_after']) && $update['comment_after']['value'] === 'правка для журнала' && isset($update['document_data'])
+        && \yii\helpers\ArrayHelper::getValue($update, 'document_data.value.upd.status') === '1' && \yii\helpers\ArrayHelper::getValue($update, 'document_data.old_value.upd.status') === '2'
+        && \yii\helpers\ArrayHelper::getValue($update, 'document_data.value.upd.base_document_name') === 'Договор' && !isset($update['document_basis']),
+        'Д1-14: остальные поля документа журналируются как прежде — прежнее и новое значение, вид основания на месте');
+    $stand->check(isset($logs[0]->data['document_data']) && \yii\helpers\ArrayHelper::getValue($logs[0]->data, 'document_data.value.upd.consignee') !== null
+        && isset($logs[0]->data['amount']), 'Д1-14: запись о создании хранит остальные данные документа');
+    // A change of the basis itself is told as a fact.
+    $editLog = $reload($updLog);
+    $changedData = (array)$editLog->document_data;
+    $changedData['upd']['base_document_number'] = 'БК-14-ДРУГОЙ';
+    $editLog->document_data = $changedData;
+    $editLog->save();
+    $logs = $logsOf($updLog);
+    $last = end($logs);
+    $stand->check(count($logs) === 3 && isset($last->data['document_basis']) && $last->data['document_basis']['as_text'] === 'изменено' && !isset($last->data['document_data'])
+        && mb_strpos($logText($logs), 'БК-14') === false, 'Д1-14: изменение основания-договора отмечено фактом «изменено» без прежнего и нового номера');
+    $same = $reload($updLog);
+    $same->description = (string)$same->description;
+    $same->save();
+    $keys = array_merge(...array_map(static fn($log) => array_keys((array)$log->data), array_slice($logsOf($updLog), 3) ?: [new \skeeks\cms\models\CmsLog()]));
+    $stand->check(!in_array('document_data', $keys, true) && !in_array('document_basis', $keys, true), 'Д1-14: сохранение без изменений данных документа записи о них в журнал не добавляет');
+    // Accumulated entries: the migration takes the basis out, the rest of the entry stays.
+    $oldEntry = new \skeeks\cms\models\CmsLog(['log_type' => \skeeks\cms\models\CmsLog::LOG_TYPE_UPDATE, 'model_code' => $updLog->skeeksModelCode, 'model_id' => (int)$updLog->id]);
+    $oldData = ['upd' => ['status' => '2', 'base_document_name' => 'Договор', 'base_document_number' => 'БК-14-СТАРАЯ-ЗАПИСЬ', 'base_document_date' => '2026-11-12',
+        'base_documents' => [['name' => 'Договор', 'number' => 'БК-14-ПЕРЕЧЕНЬ', 'date' => '2026-11-13']], 'consignee' => 'Получатель'],
+        'waybill' => ['base_document' => 'Договор №БК-14-СТАРАЯ-ЗАПИСЬ от 12.11.2026'], BillContracts::SOURCE_KEY => ['ids' => [(int)$cLog->id]]];
+    $oldEntry->data = ['comment_after' => ['name' => 'Комментарий', 'value' => 'новое', 'as_text' => 'новое', 'old_value' => 'старое', 'old_as_text' => 'старое'],
+        'document_data' => ['name' => 'Специфичные данные документа', 'value' => $oldData, 'as_text' => $oldData, 'old_value' => json_encode($oldData, JSON_UNESCAPED_UNICODE), 'old_as_text' => $oldData]];
+    $oldEntry->save(false);
+    $billEntry = new \skeeks\cms\models\CmsLog(['log_type' => \skeeks\cms\models\CmsLog::LOG_TYPE_UPDATE, 'model_code' => $billLog->skeeksModelCode, 'model_id' => (int)$billLog->id]);
+    $billEntry->data = ['description' => ['name' => 'Описание', 'value' => 'Счёт упоминает document_data и БК-14-НЕ-ДОКУМЕНТ', 'as_text' => '', 'old_value' => '', 'old_as_text' => '']];
+    $billEntry->save(false);
+    $stand->check(mb_strpos($logText($logsOf($updLog)), 'БК-14-СТАРАЯ-ЗАПИСЬ') !== false, 'заготовка: накопленная запись журнала с основанием и источниками');
+    require_once Yii::getAlias('@skeeks/cms/shop/migrations/m261211_190000__update_cms_log__document_basis.php');
+    $logMigration = new m261211_190000__update_cms_log__document_basis(['db' => $db, 'compact' => true]);
+    $logMigration->safeUp();
+    $cleaned = \skeeks\cms\models\CmsLog::findOne((int)$oldEntry->id);
+    $textAfter = $logText($logsOf($updLog));
+    $stand->check(mb_strpos($textAfter, 'БК-14') === false && mb_strpos($textAfter, '2026-11-12') === false && mb_strpos($textAfter, '12.11.2026') === false
+        && mb_strpos($textAfter, BillContracts::SOURCE_KEY) === false, 'Д1-14: миграция убирает из накопленных записей номер, дату, перечень, строку накладной и источники');
+    $stand->check($cleaned->data['comment_after']['old_value'] === 'старое' && \yii\helpers\ArrayHelper::getValue($cleaned->data, 'document_data.value.upd.consignee') === 'Получатель'
+        && \yii\helpers\ArrayHelper::getValue($cleaned->data, 'document_data.old_value.upd.status') === '2'
+        && \yii\helpers\ArrayHelper::getValue($cleaned->data, 'document_data.value.upd.base_document_name') === 'Договор',
+        'Д1-14: остальные поля накопленной записи на месте');
+    $before = (string)$db->createCommand('SELECT data FROM cms_log WHERE id = :id', [':id' => $oldEntry->id])->queryScalar();
+    $logMigration->safeUp();
+    $stand->check((string)$db->createCommand('SELECT data FROM cms_log WHERE id = :id', [':id' => $oldEntry->id])->queryScalar() === $before
+        && mb_strpos((string)json_encode(\skeeks\cms\models\CmsLog::findOne((int)$billEntry->id)->data, JSON_UNESCAPED_UNICODE), 'БК-14-НЕ-ДОКУМЕНТ') !== false,
+        'Д1-14: повтор миграции ничего не меняет, записи других моделей не трогаются');
+    // The journal of a bill: the record of the basis is a service column.
+    $editBill = ShopBill::findOne((int)$billLog->id);
+    $editBill->description = 'Счёт для журнала, правка';
+    $editBill->deals = [$sLog->id, $sP2->id];
+    $editBill->save();
+    $stand->check(mb_strpos($logText($logsOf($billLog)), BillContracts::COLUMN) === false && mb_strpos($logText($logsOf($billLog)), 'БК-14-ЖУРНАЛ') === false
+        && mb_strpos($logText($logsOf($billLog)), 'БК-2') === false, 'Д1-14: журнал счёта (создание, изменение, пересчёт основания) запись основания и номера договоров не хранит');
+
+    // ---------------------------------------------------------------- Д1-14, п. 3: сверка мест
+    // Поиск по счетам не читает служебную запись основания (иначе номер подбирается по символу).
+    $searchable = ShopBill::findOne((int)$billLog->id);
+    $stand->check(mb_strpos((string)$searchable->getAttribute('contract_basis'), 'БК-14-ЖУРНАЛ') !== false || mb_strpos((string)$searchable->getAttribute('contract_basis'), 'БК-2') !== false,
+        'заготовка: запись основания счёта хранит номер договора');
+    $inSearch = static fn(string $word): bool => ShopBill::find()->search($word)->andWhere([ShopBill::tableName().'.id' => (int)$billLog->id])->exists();
+    $stand->check($inSearch('Счёт для журнала') && !$inSearch('"number":"') && !$inSearch('БК-2') && !$inSearch('"kind":'),
+        'Д1-14: поиск по счетам находит счёт по его полям и не находит по записи основания-договора');
+    $stand->check((new ShopBill())->gridAutoColumnsExcluded() === [BillContracts::COLUMN], 'Д1-14: запись основания не становится автоматической колонкой списка счетов и не попадает в выгрузку');
+    // Подбор номера: набранное вручную сопоставляется только с договорами, которые сотрудник видит.
+    $guess = static function () use ($company, $seller, $buyer, $s13): ShopDocument {
+        $doc = new ShopDocument();
+        $doc->type = ShopDocument::TYPE_UPD;
+        $doc->status = ShopDocument::STATUS_ISSUED;
+        $doc->cms_company_id = $company->id;
+        $doc->currency_code = 'RUB';
+        $doc->seller_contractor_id = $seller ? $seller->id : null;
+        $doc->buyer_contractor_id = $buyer->id;
+        $doc->deals = [(int)$s13->id];
+        $doc->document_data = ['upd' => ['base_document_name' => 'Договор', 'base_document_number' => 'БК-13-ЧУЖОЙ', 'base_document_date' => '2026-10-01']];
+
+        return $doc;
+    };
+    $db->createCommand()->update('cms_deal', ['cms_contract_id' => $c13->id], ['id' => $s13->id])->execute();
+    $byAdmin = $guess();
+    $stand->check($byAdmin->save() && BillContracts::documentSource($reload($byAdmin)) === ['state' => BillContracts::SOURCE_KNOWN, 'ids' => [(int)$c13->id]],
+        'заготовка: сотрудник, который видит договор услуги, набрал его номер — источник записан ('.$json($byAdmin->errors).')');
+    $stand->actAs($stand->worker);
+    $byWorker = $guess();
+    // The employee has no access to this client, so the save itself is refused; the sources are set before the rules run.
+    $byWorker->validate();
+    $stand->actAs($stand->admin);
+    $typed = (array)$byWorker->document_data;
+    $stand->check(($typed[BillContracts::SOURCE_KEY] ?? null) === ['state' => BillContracts::SOURCE_MANUAL, 'ids' => []] && !BillContracts::documentDataFor($byWorker, $typed, $stand->worker)[1],
+        'Д1-14: сотрудник без доступа набрал номер наугад — совпадение со скрытым договором не записывается и не подтверждается (основание остаётся его ручным вводом)');
 
     // ---------------------------------------------------------------- ядро без колонки
     $old = ShopBill::findOne((int)$one->id);

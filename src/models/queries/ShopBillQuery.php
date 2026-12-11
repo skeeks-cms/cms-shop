@@ -19,6 +19,26 @@ use skeeks\cms\rbac\CmsManager;
 class ShopBillQuery extends CmsActiveQuery
 {
     /**
+     * Поиск по колонкам счёта — кроме служебной записи основания-договора: по ней сотрудник
+     * мог бы по символу подобрать номер, дату и id договора, который ему недоступен.
+     *
+     * @param string $word
+     * @return $this
+     */
+    public function search($word = '')
+    {
+        $modelClass = $this->modelClass;
+        $where = ['or'];
+        foreach ($modelClass::getTableSchema()->columns as $key => $column) {
+            if ($key !== \skeeks\cms\shop\contract\BillContracts::COLUMN) {
+                $where[] = ['like', $this->getPrimaryTableName().'.'.$key, $word];
+            }
+        }
+
+        return count($where) > 1 ? $this->andWhere($where) : $this;
+    }
+
+    /**
      * Поиск компаний доступных пользователю
      *
      * @param User|null $user

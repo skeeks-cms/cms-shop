@@ -149,6 +149,8 @@ class ShopBill extends \skeeks\cms\base\ActiveRecord
             ],
             CmsLogBehavior::class     => [
                 'class' => CmsLogBehavior::class,
+                // Запись основания-договора — служебная (номера договоров): в журнал изменений не попадает.
+                'no_log_fields' => [\skeeks\cms\shop\contract\BillContracts::COLUMN],
                 /*'relation_map' => [
                     'cms_company_status_id' => 'status',
                 ],*/
@@ -667,6 +669,12 @@ class ShopBill extends \skeeks\cms\base\ActiveRecord
         unset($fields[\skeeks\cms\shop\contract\BillContracts::COLUMN]);
 
         return $fields;
+    }
+
+    /** Служебная запись основания не бывает колонкой списка и не попадает в выгрузку (GridView). */
+    public function gridAutoColumnsExcluded()
+    {
+        return [\skeeks\cms\shop\contract\BillContracts::COLUMN];
     }
 
     /**

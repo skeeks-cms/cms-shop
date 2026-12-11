@@ -36,15 +36,15 @@ class m261211_170000__update_shop_document__basis_source extends Migration
             $stored = BillContracts::storedContractBasis($data);
             if ($stored['rows'] || $stored['text']) {
                 $match = BillContracts::matchSource($stored, BillContracts::sourceCandidates($document));
-                if (!$match['complete']) {
+                if (!$match['complete'] || !$match['ids']) {
                     $unknown++;
                     continue;
                 }
-                $ids = $match['ids'];
+                $source = BillContracts::sourceValue(BillContracts::SOURCE_KNOWN, $match['ids']);
             } else {
-                $ids = [];
+                $source = BillContracts::sourceValue(BillContracts::SOURCE_MANUAL);
             }
-            $data[BillContracts::SOURCE_KEY] = ['ids' => $ids];
+            $data[BillContracts::SOURCE_KEY] = $source;
             // Мимо save(): служебная запись — не правка документа сотрудником.
             $this->db->createCommand()->update($table, ['document_data' => json_encode($data, JSON_UNESCAPED_UNICODE)], ['id' => (int)$document->id])->execute();
             $set++;
