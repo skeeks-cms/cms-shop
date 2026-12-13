@@ -1031,6 +1031,11 @@ class ShopDocument extends \skeeks\cms\base\ActiveRecord
                     }
                 }
                 $source = BillContracts::sourceValue(BillContracts::SOURCE_MANUAL);
+            } elseif (BillContracts::storedContractBasis($old) != BillContracts::storedContractBasis($data)) {
+                // Основание-договор исправили (Д1-16): источник считается заново по текущему тексту — тем же
+                // правилом, что при создании. Без правки этих полей источник остаётся прежним, каким бы он ни был.
+                $prior = BillContracts::documentSource($this, $old);
+                $source = $this->basisSourceFor($data, [], $prior ? $prior['ids'] : []);
             }
             if ($source !== null) {
                 $data[BillContracts::SOURCE_KEY] = $source;
@@ -1063,12 +1068,40 @@ class ShopDocument extends \skeeks\cms\base\ActiveRecord
                 $data['waybill']['base_document'] = BillContracts::text($rows);
             }
         }
-        // Источники. Договоры основания счетов переносятся по id из записи основания счёта (а не узнаются по
-        // номеру: договор бывает без номера) — если в документе записано основание-договор. Остальное —
-        // договоры его счетов и услуг, чьи номер и дата записаны; не нашлось ничего — основание введено вручную.
+        $data[BillContracts::SOURCE_KEY] = $this->basisSourceFor($data, $bills);
+
+        return $data;
+    }
+
+    /**
+     * Источники основания по его тексту — одно правило для создания и правки документа.
+     *
+     * - Основания-договора в данных нет — «договоров нет».
+     * - При создании из счёта договоры основания счетов переносятся по id из записи
+     *   основания счёта (а не узнаются по номеру: договор бывает без номера).
+     * - Прежние источники документа (при правке) — кандидаты независимо от того, видит ли
+     *   их редактор: они уже установлены. Строка, чьих реквизитов в основании больше
+     *   нет, из перечня уходит.
+     * - Остальные кандидаты — договоры счетов и услуг документа и договоры его клиента,
+     *   которые видит редактор. Номер договора, скрытого от редактора, системой не
+     *   подтверждается и остаётся его ручным текстом (иначе подбором номера он узнал бы,
+     *   что угадал).
+     * - Нашёлся хоть один договор — «известны» с перечнем найденных; иначе основание
+     *   введено вручную.
+     *
+     * @param array $data данные документа
+     * @param ShopBill[] $bills счета клиента нового документа (у сохранённого — его связи)
+     * @param int[] $priorIds прежние источники документа
+     * @return array значение служебного ключа
+     */
+    protected function basisSourceFor(array $data, array $bills = [], array $priorIds = [])
+    {
         $stored = BillContracts::storedContractBasis($data);
+        if (!$stored['rows'] && !$stored['text']) {
+            return BillContracts::sourceValue(BillContracts::SOURCE_MANUAL);
+        }
         $ids = [];
-        if ($stored['rows'] || $stored['text']) {
+        if ($this->isNewRecord) {
             foreach ($bills as $bill) {
                 foreach (BillContracts::billBasis($bill)['rows'] as $row) {
                     if ($row['id']) {
@@ -1077,33 +1110,26 @@ class ShopDocument extends \skeeks\cms\base\ActiveRecord
                 }
             }
         }
-        $candidates = BillContracts::sourceCandidates($this, array_values($bills));
-        if (!$bills) {
+        $candidates = BillContracts::sourceCandidates($this, $this->isNewRecord ? array_values($bills) : null);
+        if ($this->isNewRecord && !$bills) {
+            // У нового документа без счетов услуги ещё не связаны: договоры услуг из его полей.
             $dealIds = [];
             foreach ((array)$this->deals as $deal) {
                 $dealIds[] = $deal instanceof \skeeks\cms\models\CmsDeal ? (int)$deal->id : (int)$deal;
             }
-            $class = BillContracts::CONTRACT_CLASS;
-            foreach ($dealIds && class_exists($class) ? \skeeks\cms\models\CmsDeal::findAll(array_filter($dealIds)) : [] as $deal) {
-                $contract = BillContracts::dealOfClient($deal, $this) && $deal->hasAttribute('cms_contract_id') && $deal->cms_contract_id
-                    ? $class::findOne((int)$deal->cms_contract_id) : null;
-                if ($contract) {
-                    $candidates[] = ['id' => (int)$contract->id] + array_intersect_key(BillContracts::baseRow($contract), ['number' => 1, 'date' => 1]);
+            $contractIds = [];
+            foreach ($dealIds ? \skeeks\cms\models\CmsDeal::findAll(array_filter($dealIds)) : [] as $deal) {
+                if (BillContracts::dealOfClient($deal, $this) && $deal->hasAttribute('cms_contract_id') && $deal->cms_contract_id) {
+                    $contractIds[] = (int)$deal->cms_contract_id;
                 }
             }
+            $candidates = array_merge($candidates, BillContracts::contractCandidates($this, $contractIds));
         }
-        // С набранным вручную сопоставляются только договоры, которые видит сотрудник: иначе, подбирая номер,
-        // он по скрытому основанию узнал бы, что угадал номер недоступного ему договора.
-        if ($candidates && \Yii::$app->has('user') && \Yii::$app->user instanceof \yii\web\User && !\Yii::$app->user->isGuest) {
-            $class = BillContracts::CONTRACT_CLASS;
-            $seen = array_flip(array_map('intval', $class::find()->forManager()->select($class::tableName().'.id')
-                ->andWhere([$class::tableName().'.id' => array_column($candidates, 'id')])->column()));
-            $candidates = array_values(array_filter($candidates, static fn($candidate) => isset($seen[(int)$candidate['id']])));
-        }
+        $candidates = BillContracts::visibleCandidates(array_merge($candidates, BillContracts::contractCandidates($this)));
+        $candidates = array_merge(BillContracts::contractCandidates($this, $priorIds), $candidates);
         $ids = array_merge($ids, BillContracts::matchSource($stored, $candidates)['ids']);
-        $data[BillContracts::SOURCE_KEY] = BillContracts::sourceValue($ids ? BillContracts::SOURCE_KNOWN : BillContracts::SOURCE_MANUAL, $ids);
 
-        return $data;
+        return BillContracts::sourceValue($ids ? BillContracts::SOURCE_KNOWN : BillContracts::SOURCE_MANUAL, $ids);
     }
 
     public function normalizeDocumentData($event = null)

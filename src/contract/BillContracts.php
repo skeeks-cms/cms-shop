@@ -886,6 +886,61 @@ class BillContracts
     }
 
     /**
+     * Договоры клиента документа — кандидаты в источники основания, набранного вручную
+     * (шаг Д1-16): основание может назвать договор клиента, не привязанный к услугам
+     * документа. Клиент — компания документа, а у документа без компании — человек и его
+     * договоры без компании.
+     *
+     * @param ShopDocument $document
+     * @param int[] $ids только эти договоры (прежние источники) — тогда клиент не важен
+     * @return array[] id, number, date
+     */
+    public static function contractCandidates(ShopDocument $document, array $ids = null)
+    {
+        $class = self::CONTRACT_CLASS;
+        if (!class_exists($class)) {
+            return [];
+        }
+        if ($ids !== null) {
+            $ids = array_values(array_unique(array_filter(array_map('intval', $ids))));
+            $contracts = $ids ? $class::findAll($ids) : [];
+        } elseif ($document->cms_company_id) {
+            $contracts = $class::find()->andWhere(['cms_company_id' => (int)$document->cms_company_id])->all();
+        } elseif ($document->cms_user_id) {
+            $contracts = $class::find()->andWhere(['cms_user_id' => (int)$document->cms_user_id, 'cms_company_id' => null])->all();
+        } else {
+            $contracts = [];
+        }
+        $candidates = [];
+        foreach ($contracts as $contract) {
+            $candidates[] = ['id' => (int)$contract->id] + array_intersect_key(static::baseRow($contract), ['number' => 1, 'date' => 1]);
+        }
+
+        return $candidates;
+    }
+
+    /**
+     * Из кандидатов — те, чьи договоры видит текущий сотрудник. Системная работа (консоль,
+     * задание) зрителя не имеет: остаются все.
+     *
+     * @param array[] $candidates
+     * @return array[]
+     */
+    public static function visibleCandidates(array $candidates)
+    {
+        if (!$candidates || !\Yii::$app->has('user') || !(\Yii::$app->user instanceof \yii\web\User) || \Yii::$app->user->isGuest) {
+            return $candidates;
+        }
+        $class = self::CONTRACT_CLASS;
+        $seen = array_flip(array_map('intval', $class::find()->forManager()->select($class::tableName().'.id')
+            ->andWhere([$class::tableName().'.id' => array_column($candidates, 'id')])->column()));
+
+        return array_values(array_filter($candidates, static function ($candidate) use ($seen) {
+            return isset($seen[(int)$candidate['id']]);
+        }));
+    }
+
+    /**
      * Сопоставить записанное основание с договорами-кандидатами по номеру и дате.
      *
      * @param array $stored {@see storedContractBasis()}
