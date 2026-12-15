@@ -15,7 +15,6 @@ use Imagine\Imagick\Font;
 use skeeks\cms\base\Controller;
 use skeeks\cms\helpers\FileHelper;
 use skeeks\cms\helpers\RequestResponse;
-use skeeks\cms\shop\assets\RuntimeAsset;
 use skeeks\cms\shop\models\ShopBasket;
 use skeeks\cms\shop\models\ShopDiscountCoupon;
 use skeeks\cms\shop\models\ShopOrder2discountCoupon;
@@ -71,31 +70,8 @@ class CouponController extends Controller
 
 
 
-        $dir = \Yii::getAlias("@runtime/shop-coupon");
-        $couponUrl = \Yii::getAlias("@runtime/shop-coupon/{$shopDiscountCoupon}.png");
-        if (!file_exists($couponUrl)) {
-            FileHelper::createDirectory($dir);
-
-            $palette = new RGB();
-            $color = $palette->color("#FFF");
-            $fileSrc = \Yii::getAlias("@skeeks/cms/shop/assets/fonts/Open_Sans/OpenSans-Bold.ttf");
-            //var_dump(file_exists($fileSrc));die;
-            $font = Image::getImagine()->font($fileSrc, 50, $color);
-
-            $palette = new RGB();
-            $position = new Point(180, 125);
-
-            $image = Image::getImagine()->create(new Box(600, 300), $palette->color('#000'));
-            $image->draw()
-                ->text($shopDiscountCoupon->coupon, $font, $position);
-
-            $image->save($couponUrl);
-        }
-
-        $couponPublicImageUrl = RuntimeAsset::getAssetUrl("shop-coupon/{$shopDiscountCoupon}.png");
-        if (Url::isRelative($couponPublicImageUrl)){
-            $couponPublicImageUrl = \Yii::$app->urlManager->hostInfo . $couponPublicImageUrl;
-        }
+        // The picture is served by actionImage(): nothing from @runtime is published into the public assets folder.
+        $couponPublicImageUrl = Url::to(['/shop/coupon/image', 'c' => $shopDiscountCoupon->coupon], true);
 
         \Yii::$app->view->registerMetaTag([
             'property' => 'og:image',
@@ -107,6 +83,37 @@ class CouponController extends Controller
             'qrCodeBase64' => $qrCodeBase64,
             'couponPublicImageUrl' => $couponPublicImageUrl
         ]);
+    }
+
+    /**
+     * The coupon picture for link previews (og:image).
+     * It is kept in @runtime/shop-coupon and sent by this action; the runtime folder itself is never made public.
+     */
+    public function actionImage()
+    {
+        $couponCode = \Yii::$app->request->get("c");
+        $shopDiscountCoupon = is_string($couponCode) && $couponCode !== ''
+            ? ShopDiscountCoupon::find()->where(['coupon' => $couponCode])->one()
+            : null;
+        if (!$shopDiscountCoupon) {
+            throw new NotFoundHttpException("Купон не существует");
+        }
+
+        $dir = \Yii::getAlias("@runtime/shop-coupon");
+        $file = $dir . "/" . md5((string)$shopDiscountCoupon->coupon) . ".png";
+        if (!file_exists($file)) {
+            FileHelper::createDirectory($dir);
+
+            $palette = new RGB();
+            $fileSrc = \Yii::getAlias("@skeeks/cms/shop/assets/fonts/Open_Sans/OpenSans-Bold.ttf");
+            $font = Image::getImagine()->font($fileSrc, 50, $palette->color("#FFF"));
+
+            $image = Image::getImagine()->create(new Box(600, 300), $palette->color('#000'));
+            $image->draw()->text($shopDiscountCoupon->coupon, $font, new Point(180, 125));
+            $image->save($file);
+        }
+
+        return \Yii::$app->response->sendFile($file, 'coupon.png', ['mimeType' => 'image/png', 'inline' => true]);
     }
 
 }
