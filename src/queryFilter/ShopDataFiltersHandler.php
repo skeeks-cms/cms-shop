@@ -92,11 +92,12 @@ class ShopDataFiltersHandler extends Model
         $query->with = [];
 
         $query->innerJoinWith('shopProduct.brand as brand');
-        $query->addSelect(['brand_id' => 'brand.id', 'brand_name' => 'brand.name']);
+        $query->select(['brand_id' => 'brand.id', 'brand_name' => 'brand.name']);
         $query->groupBy(['brand.id']);
         $query->orderBy(['brand.name' => SORT_ASC]);
 
-        $data = $query->asArray()->all();
+        //Только строки: выбранных столбцов не хватает для загрузки связей, а лишние не допускает ONLY_FULL_GROUP_BY
+        $data = $query->createCommand()->queryAll();
 
         return ArrayHelper::map($data, "brand_id", "brand_name");
 
@@ -112,11 +113,12 @@ class ShopDataFiltersHandler extends Model
         $query->with = [];
 
         $query->innerJoinWith('shopProduct.country as country');
-        $query->addSelect(['country_alpha2' => 'shopProduct.country_alpha2', 'country_name' => 'country.name']);
+        $query->select(['country_alpha2' => 'shopProduct.country_alpha2', 'country_name' => 'country.name']);
         $query->groupBy(['shopProduct.country_alpha2']);
         $query->orderBy(['country.name' => SORT_ASC]);
 
-        $data = $query->asArray()->all();
+        //Только строки: выбранных столбцов не хватает для загрузки связей, а лишние не допускает ONLY_FULL_GROUP_BY
+        $data = $query->createCommand()->queryAll();
 
         return ArrayHelper::map($data, "country_alpha2", "country_name");
 
