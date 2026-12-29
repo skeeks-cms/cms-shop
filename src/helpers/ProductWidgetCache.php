@@ -33,7 +33,7 @@ class ProductWidgetCache
             $widget->runCacheDuration = 1;
             $widget->cache_duration = 1;
 
-            ProductWidgetTop::narrow($widget);
+            $widget->dataProvider = TopProductsDataProvider::from($widget->dataProvider);
         }
     }
 }

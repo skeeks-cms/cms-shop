@@ -1,12 +1,13 @@
 <?php
 /**
- * Данные карточек одного списка загружаются разом (helpers\ProductCardRelations, CheapestOffers, ProductWidgetTop).
+ * Данные карточек одного списка загружаются разом (helpers\ProductCardRelations, CheapestOffers, TopProductsDataProvider).
  *
  * - число запросов не зависит от числа товаров: простые, с предложениями, сами предложения, привязанные к главному;
  * - цена, название, фото, единица и метки те же, что при чтении у каждого товара отдельно;
  * - предложение, выбранное для одного покупателя, не используется для другого, после смены складов и режима наличия;
  * - связи не отфильтрованы, загруженное раньше не перечитывается, у списка без предложений не больше трёх новых запросов;
- * - слайдер: товары и порядок как у полного запроса; при равных значениях и нехватке товаров запрос прежний.
+ * - слайдер: товары и порядок как у полного запроса, что бы шаблон ни сделал с запросом, порядком, пределом и страницами;
+ *   при равных значениях, нехватке товаров, непривычном запросе и сбое выполняется полный запрос.
  *
  * База стенда, всё в транзакции с откатом, свой сайт.
  * PRODUCT_CARD_TEST=local php -d short_open_tag=1 tests/product-card-relations.php
@@ -38,7 +39,8 @@ error_reporting(E_ALL & ~E_DEPRECATED);
 
 use skeeks\cms\cmsWidgets\contentElements\ContentElementsCmsWidget;
 use skeeks\cms\shop\helpers\ProductCardData;
-use skeeks\cms\shop\helpers\ProductWidgetTop;
+use skeeks\cms\shop\helpers\ProductWidgetCache;
+use skeeks\cms\shop\helpers\TopProductsDataProvider;
 use skeeks\cms\shop\models\ShopCmsContentElement;
 use skeeks\cms\shop\models\ShopUser;
 
@@ -262,30 +264,168 @@ try {
     check($one->shopProduct->baseProductPrice === $kept, 'загруженное раньше не перечитано');
 
     // Слайдер
-    $widget = static function ($order = 'show_counter', $way = SORT_DESC, $limit = 5) use ($contentId, $shop) {
-        return new ContentElementsCmsWidget(['namespace' => 'card-test', 'enabledPaging' => 'N', 'enabledCurrentTree' => 'N', 'orderBy' => $order, 'order' => $way, 'content_ids' => [$contentId], 'limit' => $limit, 'contentElementClass' => ShopCmsContentElement::class,
+    $widget = static function ($order = 'show_counter', $way = SORT_DESC, $limit = 5, $more = []) use ($contentId, $shop) {
+        return new ContentElementsCmsWidget($more + ['namespace' => 'card-test', 'enabledPaging' => 'N', 'enabledCurrentTree' => 'N', 'orderBy' => $order, 'order' => $way, 'content_ids' => [$contentId], 'limit' => $limit, 'contentElementClass' => ShopCmsContentElement::class,
             'dataProviderCallback' => static function ($provider) use ($shop) { $shop->filterBaseContentElementQuery($provider->query)->filterByQuantityQuery($provider->query); }]);
     };
     for ($i = 0; $i < 1100; $i++) { // записей больше окна
         $db->createCommand()->insert('{{%cms_content_element}}', ['content_id' => $contentId, 'cms_site_id' => $siteId, 'code' => "card-fill-$siteId-$i", 'name' => 'x', 'active' => 'N', 'published_at' => 1, 'show_counter' => 1, 'meta_title' => '', 'seo_h1' => ''])->execute();
     }
-    $shown = static function ($w) { return array_map(static function ($m) { return $m->id; }, $w->dataProvider->getModels()); };
-    $narrowed = static function ($w) { $before = json_encode($w->dataProvider->query->where); ProductWidgetTop::narrow($w); return json_encode($w->dataProvider->query->where) !== $before; };
+    /** Показ блока: то, что делает обработчик перед показом, затем действия шаблона. */
+    $shown = static function ($w, $isTop, $template = null) {
+        if ($isTop) {
+            ProductWidgetCache::disable(new yii\base\Event(['sender' => $w]));
+        }
+        $template and $template($w);
+        try {
+            return array_map(static function ($m) { return $m->id; }, array_values($w->dataProvider->getModels()));
+        } catch (Throwable $e) {
+            return get_class($e);
+        }
+    };
+    /** Блок с сокращением и без него: одни товары в одном порядке. $top — должно ли сокращение сработать. */
+    $same = static function ($title, $top, $make, $template = null) use ($shown) {
+        [$a, $b] = [$make(), $make()];
+        [$x, $y] = [$shown($a, false, $template), $shown($b, true, $template)];
+        check($x === $y, "слайдер, $title: ".json_encode([$x, $y]));
+        check(is_array($x) && $x, "слайдер, $title: не пуст");
+        check($b->dataProvider->getIsTop() === $top, "слайдер, $title: сокращение ".($top ? 'сработало' : 'не должно работать'));
+        check($b->dataProvider->query->where === $a->dataProvider->query->where, "слайдер, $title: условия запроса не тронуты");
+
+        return $y;
+    };
+    $simple = static function () use ($widget) { return $widget(); };
     foreach ([0, 1, 2] as $mode) {
         $shopSite->is_show_product_only_quantity = $mode;
         foreach (['show_counter', 'published_at'] as $order) {
-            $w = $widget($order);
-            check($narrowed($w) && $shown($w) === $shown($widget($order)), "слайдер $order, наличие $mode: те же товары");
+            $same("$order, наличие $mode", true, static function () use ($widget, $order) { return $widget($order); });
         }
     }
-    check(count($shown($widget())) === 5, 'слайдер не пуст');
-    check(!$narrowed($widget('show_counter', SORT_ASC)), 'порядок вверх: запрос прежний');
-    check(!$narrowed($widget('show_counter', SORT_DESC, 100)), 'товаров меньше, чем нужно: запрос прежний');
+    $top = $same('как есть', true, $simple);
+
+    // Шаблон меняет запрос перед самой загрузкой
+    $db->createCommand()->update('{{%shop_product_price}}', ['price' => 0], ['product_id' => array_slice($top, 0, 3)])->execute();
+    $rest = $same('условие по цене из шаблона', true, $simple, static function ($w) {
+        $query = $w->dataProvider->query;
+        $query->joinWith('shopProduct.shopProductPrices as pricesFilter');
+        $query->andWhere(['>', '`pricesFilter`.price', 0]);
+    });
+    check(count($rest) === 5 && !array_intersect($rest, array_slice($top, 0, 3)), 'условие по цене из шаблона: набор добран другими товарами');
+    check(count($same('предел из шаблона', true, $simple, static function ($w) { $w->dataProvider->query->limit(3); })) === 3, 'предел из шаблона учтён');
+    foreach (['count', 'exists'] as $ask) {
+        $same("шаблон сначала спросил $ask()", true, $simple, static function ($w) use ($ask) { $w->dataProvider->query->$ask(); });
+    }
+    $same('предел-выражение', false, $simple, static function ($w) { $w->dataProvider->query->limit(new yii\db\Expression('4')); });
+    $same('без предела', false, $simple, static function ($w) { $w->dataProvider->query->limit(null); });
+    $same('сдвиг', false, $simple, static function ($w) { $w->dataProvider->query->offset(2); });
+    $same('порядок из шаблона', false, $simple, static function ($w) { $w->dataProvider->getSort()->defaultOrder = ['show_counter' => SORT_ASC]; });
+    $same('порядок в запросе', false, $simple, static function ($w) { $w->dataProvider->query->orderBy(['cms_content_element.id' => SORT_ASC]); });
+    $same('два порядка', false, $simple, static function ($w) { $w->dataProvider->setSort(['enableMultiSort' => true, 'defaultOrder' => ['priority' => SORT_ASC, 'show_counter' => SORT_DESC]]); });
+    $same('второй порядок после счётчика', false, $simple, static function ($w) { $w->dataProvider->setSort(['enableMultiSort' => true, 'defaultOrder' => ['show_counter' => SORT_DESC, 'priority' => SORT_ASC]]); });
+    $db->createCommand('UPDATE {{%cms_content_element}} SET created_at=IF(show_counter>1, show_counter+1000000000, 1) WHERE cms_site_id='.$siteId)->execute();
+    $same('порядок по другому числовому столбцу', false, $simple, static function ($w) { $w->dataProvider->getSort()->defaultOrder = ['created_at' => SORT_DESC]; });
+    $same('порядок выключен', false, $simple, static function ($w) { $w->dataProvider->setSort(false); $w->dataProvider->query->orderBy(['show_counter' => SORT_DESC]); });
+    $same('порядок по названию', false, $simple, static function ($w) { $w->dataProvider->getSort()->defaultOrder = ['name' => SORT_DESC]; });
+    $same('страницы включены шаблоном', false, $simple, static function ($w) { $w->dataProvider->setPagination(['pageSize' => 2, 'page' => 1]); });
+    check(count($same('страница больше предела', false, $simple, static function ($w) { $w->dataProvider->setPagination(['pageSize' => 100]); })) > 5, 'страницы важнее предела, как у обычного поставщика');
+    $same('страницы включены блоком', false, static function () use ($widget) { return $widget('show_counter', SORT_DESC, 5, ['enabledPaging' => 'Y', 'pageSize' => 3]); });
+    $same('порядок вверх', false, static function () use ($widget) { return $widget('show_counter', SORT_ASC); });
+    $same('товаров меньше, чем нужно', false, static function () use ($widget) { return $widget('show_counter', SORT_DESC, 100); });
+
+    // Непривычные запросы
+    $sum = ['cms_content_element.*', 'low' => 'MIN(IF(own.price > 0, own.price, 9))'];
+    $same('своя колонка и having', false, $simple, static function ($w) use ($sum) {
+        $w->dataProvider->query->leftJoin(['own' => 'shop_product_price'], 'own.product_id = cms_content_element.id')->select($sum)->having(['>', 'low', 9]);
+    });
+    $same('having без своей колонки', false, $simple, static function ($w) { $w->dataProvider->query->having('COUNT(*) > 0'); });
+    $same('свои столбцы', false, $simple, static function ($w) { $w->dataProvider->query->select(['cms_content_element.id']); });
+    $same('distinct', false, $simple, static function ($w) { $w->dataProvider->query->distinct(); });
+    $same('своя группировка', false, $simple, static function ($w) { $w->dataProvider->query->groupBy(['cms_content_element.id', 'cms_content_element.name']); });
+    $same('from', false, $simple, static function ($w) { $w->dataProvider->query->from(['cms_content_element' => '(SELECT * FROM cms_content_element WHERE id > 0)']); });
+    $same('union', false, $simple, static function ($w) use ($top) { $w->dataProvider->query->union(ShopCmsContentElement::find()->where(['id' => $top[0]])); });
+    $same('ключи по номеру', false, $simple, static function ($w) { $w->dataProvider->query->indexBy('id'); });
+    // Остальное непривычное: сравнивать модели нечего, важно, что сокращения нет
+    foreach (['selectOption' => 'SQL_NO_CACHE', 'asArray' => true, 'emulateExecution' => true, 'on' => '1=1', 'sql' => 'SELECT * FROM cms_content_element WHERE id='.(int)$top[0], 'modelClass' => skeeks\cms\models\CmsContentElement::class] as $property => $value) {
+        $w = $simple();
+        $w->dataProvider->query->{$property} = $value;
+        $shown($w, true);
+        check(!$w->dataProvider->getIsTop(), "слайдер, $property: полный запрос");
+    }
+    $w = $simple();
+    $w->dataProvider->query->withQuery('SELECT 1', 'own');
+    $shown($w, true);
+    check(!$w->dataProvider->getIsTop(), 'слайдер, withQuery: полный запрос');
+    // Сбой проверочного запроса
+    $w = $simple();
+    ProductWidgetCache::disable(new yii\base\Event(['sender' => $w]));
+    $w->dataProvider->db = new class(['dsn' => 'sqlite::memory:']) extends yii\db\Connection {
+        public $calls = 0;
+        public function createCommand($sql = null, $params = []) {
+            // первые обращения — проверочные, они падают; дальше отвечает настоящая база
+            if (!$this->calls++) { throw new yii\db\Exception('сбой проверочного запроса'); }
+            return Yii::$app->db->createCommand($sql, $params);
+        }
+        public function getQueryBuilder() { return Yii::$app->db->getQueryBuilder(); }
+        public function getSchema() { return Yii::$app->db->getSchema(); }
+        public function getDriverName() { return Yii::$app->db->getDriverName(); }
+    };
+    check($shown($w, false) === $top, 'сбой проверочного запроса: список показан полным запросом');
+    check(!$w->dataProvider->getIsTop(), 'сбой проверочного запроса: без сокращения');
+
+    // Товар пропал между проверочным и основным запросом: второй раз список читается полностью
+    $w = $simple();
+    ProductWidgetCache::disable(new yii\base\Event(['sender' => $w]));
+    $w->dataProvider->db = $db;
+    $gone = 0;
+    $w->dataProvider->query->on(yii\db\ActiveQuery::EVENT_INIT, static function () {});
+    $handler = static function () use ($db, $top, &$gone) { if (!$gone++) { $db->createCommand()->update('{{%cms_content_element}}', ['active' => 'N'], ['id' => $top[1]])->execute(); } };
+    $w->dataProvider->query->andWhere(new class($handler) extends yii\db\Expression {
+        public $call; public $count = 0;
+        public function __construct($call) { $this->call = $call; parent::__construct('1=1'); }
+        public function __toString() { if (++$this->count === 2) { ($this->call)(); } return '1=1'; }
+    });
+    $left = $shown($w, false);
+    if ($gone) { // условие собирается перед каждым запросом: второй раз — перед основным
+        check(count($left) === 5 && !in_array($top[1], $left), 'товар пропал между запросами: набор полный');
+        $db->createCommand()->update('{{%cms_content_element}}', ['active' => 'Y'], ['id' => $top[1]])->execute();
+    }
+    check($gone > 0, 'пропажа товара разыграна');
+
+    // Шаблоны, которые работают с запросом сами
+    $read = [
+        'query->all()' => static function ($p) { return array_column($p->query->orderBy(['show_counter' => SORT_DESC])->all(), 'id'); },
+        'query->count()' => static function ($p) { return $p->query->count(); },
+        'query->exists()' => static function ($p) { return $p->query->exists(); },
+        'getTotalCount()' => static function ($p) { return $p->getTotalCount(); },
+        'setTotalCount()' => static function ($p) { $p->setTotalCount(1); return [$p->getTotalCount(), $p->getCount()]; },
+        'загрузка, потом count()' => static function ($p) { $p->getModels(); return [$p->query->count(), $p->getTotalCount(), $p->getKeys()]; },
+        'refresh()' => static function ($p) { $p->getModels(); $p->refresh(); $p->query->limit(2); return $p->getKeys(); },
+    ];
+    foreach ($read as $title => $call) {
+        [$a, $b] = [$simple(), $simple()];
+        ProductWidgetCache::disable(new yii\base\Event(['sender' => $b]));
+        $x = json_encode($call($a->dataProvider));
+        check($x === json_encode($call($b->dataProvider)), "шаблон сам зовёт $title");
+    }
+    $plain = TopProductsDataProvider::from(new yii\data\ActiveDataProvider([
+        'query' => skeeks\cms\models\CmsContentElement::find()->andWhere(['cms_content_element.cms_site_id' => $siteId])->groupBy([ShopCmsContentElement::tableName().'.id'])->limit(5),
+        'pagination' => false, 'sort' => ['defaultOrder' => ['show_counter' => SORT_DESC]]]));
+    check(count($plain->getModels()) === 5 && !$plain->getIsTop(), 'записи без товара: полный запрос');
+    // Что не подменяется
+    $w = $simple();
+    $w->dataProvider->getModels();
+    check(TopProductsDataProvider::from($w->dataProvider) === $w->dataProvider, 'загруженный список не подменяется');
+    $w = $simple();
+    $w->dataProvider->on('own', static function () {});
+    check(TopProductsDataProvider::from($w->dataProvider) === $w->dataProvider, 'поставщик с обработчиками не подменяется');
+    $own = new class(['query' => $w->dataProvider->query]) extends yii\data\ActiveDataProvider {};
+    check(TopProductsDataProvider::from($own) === $own && TopProductsDataProvider::from(null) === null, 'свой поставщик проекта не подменяется');
+
     // Равные значения на границе набора: пятый и шестой
-    $top = $shown($widget('show_counter', SORT_DESC, 6));
+    $top = $shown($widget('show_counter', SORT_DESC, 6), false);
     $db->createCommand('UPDATE {{%cms_content_element}} a JOIN {{%cms_content_element}} b ON b.id='.(int)$top[5].' SET a.show_counter=b.show_counter WHERE a.id='.(int)$top[4])->execute();
-    check(!$narrowed($widget()), 'равные значения на границе: запрос прежний');
-    check($narrowed($widget('show_counter', SORT_DESC, 3)), 'выше границы значения разные');
+    $same('равные значения на границе', false, $simple);
+    $same('выше границы значения разные', true, static function () use ($widget) { return $widget('show_counter', SORT_DESC, 3); });
 
     echo "OK: проверок $checks\n";
 } catch (Throwable $e) {
