@@ -27,7 +27,8 @@ $qProducts = \skeeks\cms\shop\models\ShopCmsContentElement::find()
     ->from([
         'c' => \skeeks\cms\models\CmsContentElement::tableName(),
     ])
-    ->addSelect(['c.*'])
+    //Одна карточка на группу дублей, сами дубли строка таблицы ищет по штрихкоду
+    ->addSelect(['id' => new \yii\db\Expression("MIN(c.id)")])
     ->addSelect(['barcode' => 'shopProductBarcodes.value'])
     ->addSelect(['count' => new \yii\db\Expression("count(*)")])
     ->cmsSite()
@@ -35,14 +36,15 @@ $qProducts = \skeeks\cms\shop\models\ShopCmsContentElement::find()
     ->joinWith("shopProduct as shopProduct", true, "INNER JOIN")
     ->joinWith("shopProduct.shopProductBarcodes as shopProductBarcodes", true, "INNER JOIN")
     ->groupBy('shopProductBarcodes.value')
-    ->orderBy(['count' => SORT_DESC])
+    ->orderBy(['count' => SORT_DESC, 'id' => SORT_ASC])
     ->having(['>', 'count', 1]);
 
 $qProducts = \skeeks\cms\shop\models\ShopCmsContentElement::find()
     ->from([
         'c' => \skeeks\cms\models\CmsContentElement::tableName(),
     ])
-    ->addSelect(['c.*'])
+    //Одна карточка на группу дублей, сами дубли строка таблицы ищет по штрихкоду
+    ->addSelect(['id' => new \yii\db\Expression("MIN(c.id)")])
     ->addSelect(['barcode' => 'shopProductBarcodes.value'])
     ->addSelect(['count' => new \yii\db\Expression("count(*)")])
     ->cmsSite()
@@ -50,7 +52,7 @@ $qProducts = \skeeks\cms\shop\models\ShopCmsContentElement::find()
     ->joinWith("shopProduct as shopProduct", true, "INNER JOIN")
     ->joinWith("shopProduct.shopProductBarcodes as shopProductBarcodes", true, "INNER JOIN")
     ->groupBy('shopProductBarcodes.value')
-    ->orderBy(['count' => SORT_DESC])
+    ->orderBy(['count' => SORT_DESC, 'id' => SORT_ASC])
     ->having(['>', 'count', 1]);
 
 
@@ -58,13 +60,13 @@ $qProductsName = \skeeks\cms\shop\models\ShopCmsContentElement::find()
     ->from([
         'c' => \skeeks\cms\models\CmsContentElement::tableName(),
     ])
-    ->addSelect(['c.*'])
+    ->addSelect(['id' => new \yii\db\Expression("MIN(c.id)"), 'name' => 'c.name'])
     ->addSelect(['count' => new \yii\db\Expression("count(*)")])
     ->cmsSite()
     ->andWhere(['c.content_id' => $content->id])
     ->joinWith("shopProduct as shopProduct", true, "INNER JOIN")
     ->groupBy('c.name')
-    ->orderBy(['count' => SORT_DESC])
+    ->orderBy(['count' => SORT_DESC, 'id' => SORT_ASC])
     ->having(['>', 'count', 1]);
 
 

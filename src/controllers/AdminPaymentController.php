@@ -651,7 +651,7 @@ class AdminPaymentController extends BackendModelStandartController
 
                         $tableName = ShopPayment::tableName();
                         $result = $query
-                            ->select([$tableName.".id", 'sum' => new Expression("SUM({$tableName}.amount)")])
+                            ->select(['sum' => new Expression("SUM({$tableName}.amount)")])
                             ->andWhere(['is_debit' => 1])
                             ->asArray()->one();
                         $sumAmount = ArrayHelper::getValue($result, 'sum');
@@ -668,7 +668,7 @@ class AdminPaymentController extends BackendModelStandartController
 
                                 $tableName = ShopPayment::tableName();
                                 $result = $queryTmp
-                                    ->select([$tableName.".id", 'sum' => new Expression("SUM({$tableName}.amount)")])
+                                    ->select(['sum' => new Expression("SUM({$tableName}.amount)")])
                                     ->andWhere([$tableName.'.is_debit' => 1])
                                     ->andWhere([$tableName.'.shop_pay_system_id' => $shopPaySystem->id])
                                     ->asArray()->one();
@@ -681,7 +681,7 @@ class AdminPaymentController extends BackendModelStandartController
 
 
                         $resultCreadit = $queryCreadit
-                            ->select([$tableName.".id", 'sum' => new Expression("SUM({$tableName}.amount)")])
+                            ->select(['sum' => new Expression("SUM({$tableName}.amount)")])
                             ->andWhere(['is_debit' => 0])
                             ->asArray()
                             ->one();

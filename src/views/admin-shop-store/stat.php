@@ -21,14 +21,16 @@ $this->render("@skeeks/cms/shop/views/admin-shop-store-doc-move/view-css");
 $totalNomencul = \skeeks\cms\shop\models\ShopStoreProduct::find()
     ->andWhere(['shop_store_id' => $model->id])
     ->andWhere(['>', 'quantity', 0])
-    ->groupBy(['shop_product_id'])
+    ->select(['shop_product_id'])
+    ->distinct()
     ->count();
 
 
 $totalNomenculMinus = \skeeks\cms\shop\models\ShopStoreProduct::find()
     ->andWhere(['shop_store_id' => $model->id])
     ->andWhere(['<', 'quantity', 0])
-    ->groupBy(['shop_product_id'])
+    ->select(['shop_product_id'])
+    ->distinct()
     ->count();
 
 $totalProducts = \skeeks\cms\shop\models\ShopStoreProduct::find()
@@ -55,6 +57,7 @@ $totalProductsByCats = \skeeks\cms\shop\models\ShopStoreProduct::find()
     ->andWhere(['>', \skeeks\cms\shop\models\ShopStoreProduct::tableName().'.quantity', 0])
     ->groupBy([
         'cmsContentElement.tree_id',
+        'cmsTree.name',
         /*\skeeks\cms\shop\models\ShopStoreProduct::tableName() . '.shop_product_id'*/
     ])
     ->orderBy(['total' => SORT_DESC])
@@ -68,7 +71,6 @@ if ($purchaseTypePrice) {
 
     $result = \Yii::$app->db->createCommand(<<<SQL
     SELECT 
-        sp.id,
         sum(ssp.quantity * price.price) as total
     FROM 
         shop_store_product as ssp
@@ -89,7 +91,6 @@ if ($baseTypePrice) {
 
     $result = \Yii::$app->db->createCommand(<<<SQL
     SELECT 
-        sp.id,
         sum(ssp.quantity * price.price) as total
     FROM 
         shop_store_product as ssp
@@ -275,7 +276,6 @@ SQL
                                     }
                                     $resultByCat = \Yii::$app->db->createCommand(<<<SQL
     SELECT 
-        sp.id,
         sum(ssp.quantity * price.price) as total
     FROM 
         shop_store_product as ssp
