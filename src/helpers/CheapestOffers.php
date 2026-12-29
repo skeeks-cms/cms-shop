@@ -26,12 +26,21 @@ class CheapestOffers
 
         \Yii::$app->shop->filterByQuantityQuery($query);
 
+        // «Только в наличии» группирует строки по предложению: из нескольких типов цен берётся наименьшая, а не случайная.
+        // При равных ценах — первое по номеру: иначе MySQL 8 для товара и для списка выбирает разные.
+        $realPrice = '( currency.course * prices.price )';
+        $order = ['realPrice' => SORT_ASC];
+        if ($query->groupBy) {
+            $realPrice = 'MIN'.$realPrice;
+            $order[ShopCmsContentElement::tableName().'.id'] = SORT_ASC;
+        }
+
         return $query->leftJoin(['currency' => 'money_currency'], ['currency.code' => new Expression('prices.currency_code')])
             ->select([
                 'cms_content_element.*',
-                'realPrice' => '( currency.course * prices.price )',
+                'realPrice' => $realPrice,
             ])
-            ->orderBy(['realPrice' => SORT_ASC])
+            ->orderBy($order)
             ->andWhere(['>', 'prices.price', 0])
             ->limit(1);
     }

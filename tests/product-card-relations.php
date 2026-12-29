@@ -5,6 +5,7 @@
  * - число запросов не зависит от числа товаров: простые, с предложениями, сами предложения, привязанные к главному;
  * - цена, название, фото, единица и метки те же, что при чтении у каждого товара отдельно;
  * - предложение, выбранное для одного покупателя, не используется для другого, после смены складов и режима наличия;
+ * - самое дешёвое предложение при нескольких типах цен, валютах и складах — против отдельного расчёта, для товара и списка;
  * - связи не отфильтрованы, загруженное раньше не перечитывается, у списка без предложений не больше трёх новых запросов;
  * - слайдер: товары и порядок как у полного запроса, что бы шаблон ни сделал с запросом, порядком, пределом и страницами;
  *   при равных значениях, нехватке товаров, непривычном запросе и сбое выполняется полный запрос.
@@ -38,10 +39,12 @@ Yii::$app->errorHandler->unregister();
 error_reporting(E_ALL & ~E_DEPRECATED);
 
 use skeeks\cms\cmsWidgets\contentElements\ContentElementsCmsWidget;
+use skeeks\cms\shop\helpers\CheapestOffers;
 use skeeks\cms\shop\helpers\ProductCardData;
 use skeeks\cms\shop\helpers\ProductWidgetCache;
 use skeeks\cms\shop\helpers\TopProductsDataProvider;
 use skeeks\cms\shop\models\ShopCmsContentElement;
+use skeeks\cms\shop\models\ShopProduct;
 use skeeks\cms\shop\models\ShopUser;
 
 $checks = 0;
@@ -101,18 +104,19 @@ try {
     $n = 0;
     $make = static function (array $x = []) use (&$n, $add, $contentId, $siteId, $tree, $store, $retail, $measure) {
         $n++;
-        $x += ['type' => 'simple', 'parent' => null, 'main' => null, 'prices' => [$retail => 1000 + $n], 'stock' => [$store => 5], 'photo' => true, 'enum' => [], 'counter' => $n];
+        $x += ['active' => 'Y', 'type' => 'simple', 'parent' => null, 'main' => null, 'prices' => [$retail => 1000 + $n], 'stock' => [$store => 5], 'photo' => true, 'enum' => [], 'counter' => $n];
         $image = null;
         $files = [];
         for ($k = 0; $k < ($x['photo'] ? 2 : 0); $k++) {
             $files[] = $add('cms_storage_file', ['cms_site_id' => $siteId, 'cluster_id' => 'local', 'cluster_file' => "card-test/$siteId-$n-$k.jpg", 'size' => 1, 'mime_type' => 'image/jpeg', 'extension' => 'jpg', 'original_name' => 'x.jpg', 'image_height' => 9, 'image_width' => 9]);
         }
-        $id = $add('cms_content_element', ['content_id' => $contentId, 'cms_site_id' => $siteId, 'tree_id' => $tree, 'image_id' => $files[0] ?? null, 'code' => "card-test-$siteId-$n", 'name' => "Товар $n", 'active' => 'Y', 'priority' => 500,
+        $id = $add('cms_content_element', ['content_id' => $contentId, 'cms_site_id' => $siteId, 'tree_id' => $tree, 'image_id' => $files[0] ?? null, 'code' => "card-test-$siteId-$n", 'name' => "Товар $n", 'active' => $x['active'], 'priority' => 500,
             'published_at' => 2000000000 + $x['counter'], 'show_counter' => 1000000000 + $x['counter'], 'meta_title' => '', 'seo_h1' => '', 'main_cce_id' => $x['main']]);
         $files and $add('cms_content_element_image', ['content_element_id' => $id, 'storage_file_id' => $files[1], 'priority' => 1]);
         $add('shop_product', ['id' => $id, 'quantity' => 5, 'measure_code' => $measure, 'product_type' => $x['type'], 'offers_pid' => $x['parent']]);
         foreach ($x['prices'] as $type => $price) {
-            $add('shop_product_price', ['product_id' => $id, 'type_price_id' => $type, 'price' => $price, 'currency_code' => 'RUB']);
+            [$price, $currency] = (array)$price + [1 => 'RUB'];
+            $add('shop_product_price', ['product_id' => $id, 'type_price_id' => $type, 'price' => $price, 'currency_code' => $currency]);
         }
         foreach ($x['stock'] as $where => $quantity) {
             $add('shop_store_product', ['shop_store_id' => $where, 'shop_product_id' => $id, 'quantity' => $quantity, 'name' => 'x', 'external_id' => "card-test-$id-$where"]);
@@ -426,6 +430,74 @@ try {
     $db->createCommand('UPDATE {{%cms_content_element}} a JOIN {{%cms_content_element}} b ON b.id='.(int)$top[5].' SET a.show_counter=b.show_counter WHERE a.id='.(int)$top[4])->execute();
     $same('равные значения на границе', false, $simple);
     $same('выше границы значения разные', true, static function () use ($widget) { return $widget('show_counter', SORT_DESC, 3); });
+
+    // Самое дешёвое предложение: ожидание считается по тем же данным в PHP, без запросов пакета
+    $db->createCommand()->upsert('{{%money_currency}}', ['code' => 'USD', 'is_active' => 1, 'course' => 80, 'name' => 'Доллар', 'priority' => 200], ['course' => 80])->execute();
+    $course = ['USD' => 80.0, 'RUB' => (float)$db->createCommand("SELECT course FROM {{%money_currency}} WHERE code='RUB'")->queryScalar()];
+    mt_srand(20261229);
+    $pick = static function (array $x) { return $x[mt_rand(0, count($x) - 1)]; };
+    $sets = [ // у каждого предложения: цены по типам, остатки
+        'дешёвая цена — второго типа' => [[[$retail => 1000, $opt => 950], [$store => 5]], [[$retail => 1100, $opt => 500], [$store => 5]], [[$retail => 1050, $opt => 700], [$store => 5]]],
+        'доллары дешевле рублей' => [[[$retail => 900], [$store => 5]], [[$retail => [20, 'USD'], $opt => [10, 'USD']], [$store => 5]]],
+        'число в долларах меньше, цена больше' => [[[$retail => 900, $opt => 850], [$store => 5]], [[$retail => [20, 'USD'], $opt => [15, 'USD']], [$store => 5]]],
+        'дешёвое не в наличии' => [[[$retail => 900, $opt => 100], [$store => 0]], [[$retail => 800, $opt => 700], [$store => 1]]],
+        'дешёвое у поставщика' => [[[$retail => 900, $opt => 100], [$supplier => 3]], [[$retail => 800, $opt => 700], [$store => 1]]],
+        'на двух складах' => [[[$retail => 900, $opt => 600], [$store => 5, $empty => 5]], [[$retail => 700, $opt => 650], [$store => 1, $supplier => 1]]],
+        'ноль — не цена' => [[[$retail => 900, $opt => 0], [$store => 5]], [[$retail => 800, $opt => 750], [$store => 5]]],
+        'дешёвое выключено' => [[[$retail => 900, $opt => 100], [$store => 5], 'N'], [[$retail => 800, $opt => 750], [$store => 5]]],
+        'цены равны' => [[[$retail => 900, $opt => 500], [$store => 5]], [[$retail => 500], [$store => 5]], [[$retail => 700, $opt => 500], [$store => 5]]],
+        'цен нет' => [[[], [$store => 5]], [[$retail => 0], [$store => 5]]],
+    ];
+    for ($i = 0; $i < 40; $i++) {
+        for ($k = mt_rand(2, 5); $k > 0; $k--) {
+            $prices = $stock = [];
+            foreach ([$retail, $opt, $purchase] as $type) {
+                mt_rand(0, 3) and $prices[$type] = $pick([[mt_rand(1, 900)], [mt_rand(1, 900)], [mt_rand(1, 12), 'USD'], [0]]);
+            }
+            foreach ([$store, $empty, $supplier] as $where) {
+                mt_rand(0, 1) and $stock[$where] = $pick([-1, 0, 1, 5]);
+            }
+            $sets["случайный $i"][] = [$prices, $stock, mt_rand(0, 9) ? 'Y' : 'N'];
+        }
+    }
+    $made = [];
+    foreach ($sets as $title => $offers) {
+        $id = $make(['type' => 'offers', 'prices' => [], 'stock' => [], 'photo' => false]);
+        foreach ($offers as $offer) {
+            $offer += [2 => 'Y'];
+            $made[$title][$make(['type' => 'offer', 'parent' => $id, 'prices' => $offer[0], 'stock' => $offer[1], 'active' => $offer[2], 'photo' => false])] = $offer;
+        }
+        $parents[$title] = $id;
+    }
+    $shop->setStores(null);
+    $shop->setSupplierStores(null);
+    $choices = 0;
+    foreach ([0 => null, 1 => [$store, $empty], 2 => [$store, $empty, $supplier]] as $mode => $visible) {
+        $shopSite->is_show_product_only_quantity = $mode;
+        foreach ([[$retail], [$retail, $opt]] as $types) {
+            $types = array_combine($types, $types);
+            $listed = ShopProduct::find()->where(['id' => $parents])->indexBy('id')->all();
+            CheapestOffers::load($listed, $types);
+            foreach ($made as $title => $offers) {
+                $cost = [];
+                foreach ($offers as $offerId => [$prices, $stock, $active]) {
+                    $inStock = $visible === null || array_filter($stock, static function ($q, $where) use ($visible) { return $q > 0 && in_array($where, $visible, true); }, ARRAY_FILTER_USE_BOTH);
+                    foreach ($active === 'Y' && $inStock ? array_intersect_key($prices, $types) : [] as $money) {
+                        [$sum, $currency] = (array)$money + [1 => 'RUB'];
+                        $sum > 0 and $cost[$offerId] = min($cost[$offerId] ?? INF, $sum * $course[$currency]);
+                    }
+                }
+                $right = $cost ? array_keys($cost, min($cost), true) : [null];
+                $visible === null or $right = [min($right)]; // равные цены: первое по номеру
+                foreach (['товар' => ShopProduct::findOne($parents[$title]), 'список' => $listed[$parents[$title]]] as $how => $product) {
+                    $chosen = CheapestOffers::find($product, $types);
+                    check(in_array($chosen ? (int)$chosen->id : null, $right, true), "$title, $how, наличие $mode, типов цен ".count($types).': выбрано '.($chosen ? ($cost[$chosen->id] ?? 'лишнее') : 'ничего').', дешевле всего '.($cost ? min($cost) : 'нет'));
+                }
+                count($cost) > 1 and $choices++;
+            }
+        }
+    }
+    check($choices > 100, "было из чего выбирать: $choices");
 
     echo "OK: проверок $checks\n";
 } catch (Throwable $e) {
