@@ -36,6 +36,9 @@
         "picqer/php-barcode-generator": "^2.2",
         "violuke/php-barcodes" : "^1.0"
     },
+    "conflict": {
+        "skeeks/cms-site-blocks": "<=1.4.0"
+    },
     "autoload": {
         "psr-4": {
             "skeeks\\cms\\shop\\": "src/"

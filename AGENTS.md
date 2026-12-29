@@ -145,6 +145,22 @@ helpers\TopProductsDataProvider сокращает выборку слайдер
 Тест tests/product-card-relations.php (PRODUCT_CARD_TEST=local, база стенда, транзакция
 с откатом): число запросов, те же значения, смена покупателя, купона, складов.
 
+## Товары в блоках сайта
+
+blocks\ProductSource — источник <sx-block type="product"> для skeeks/cms-site-blocks, подключён через
+params['siteBlocks']['sources']. Без того пакета класс никто не загружает; синтаксис файла — PHP 8.1.
+- Что показывать: ContentRecords::visible() (сайт, включён, срок публикации, доступ) и правила магазина
+  filterBaseContentElementQuery() с filterByQuantityQuery(). Параметры блока это только сужают.
+- Поля карточки — ProductCard::getVisitorData($fields). Своей формулы цены и своего правила наличия в источнике
+  нет и быть не должно; новое поле карточки сначала появляется в наборе.
+- Читается только названное в шаблоне: ProductCardData::load($models, $shop, $need) и new ProductCard($model,
+  $data, false), когда цена не нужна. $need = null — всё, как у штатных списков.
+- Порядок однозначен: после значения всегда номер. Поэтому skip не повторяет товар, а «популярные» и «новые» без
+  отбора берутся из верхних записей (TopProductsDataProvider::border()), если их хватило.
+- cache() возвращает null: цена и остаток меняются запросами мимо моделей, а набор цен у посетителей разный.
+- Товар 18+ до подтверждения возраста (Yii::$app->adult->isBlocked()) — без фото и характеристик.
+Испытания — в cms-site-blocks: tests/stand/product.php, product-rest.php, mutations-product.php.
+
 ## Расчёт карточки товара
 
 helpers\ProductCard($model, $cardData) — единственное место правил карточки списка: чьи

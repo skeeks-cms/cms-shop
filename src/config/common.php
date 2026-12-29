@@ -603,4 +603,13 @@ return [
             'class' => 'skeeks\cms\shop\Module',
         ],
     ],
+
+    // Блок <sx-block type="product">. Без пакета skeeks/cms-site-blocks этот класс никто не загружает.
+    'params' => [
+        'siteBlocks' => [
+            'sources' => [
+                'product' => \skeeks\cms\shop\blocks\ProductSource::class,
+            ],
+        ],
+    ],
 ];
