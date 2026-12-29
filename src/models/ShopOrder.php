@@ -1565,7 +1565,11 @@ class ShopOrder extends ActiveRecord
 
         $result['deliveries'] = $deliveriesData;
         $result['paysystems'] = $paysystemsData;
-        $result['html_order_items'] = \Yii::$app->view->render("@app/views/modules/shop/cart/_cart-order-items-v2");
+        try {
+            $result['html_order_items'] = \Yii::$app->view->render("@app/views/modules/shop/cart/_cart-order-items-v2");
+        } catch (\yii\base\ViewNotFoundException $e) {
+            $result['html_order_items'] = ''; // вид есть только у темы магазина; без неё нет и выезжающей корзины, а сама корзина работает
+        }
 
 
         return $result;
