@@ -234,7 +234,7 @@ class ProductCard
     }
 
     /**
-     * Наличие по тому же остатку, что решает судьбу кнопки.
+     * Наличие по тому же остатку, что и кнопка, и без противоречия с ней: товар, который без остатка можно положить в корзину, — «под заказ».
      *
      * @return string|null null — сказать нечего: складов или строк остатка нет, либо наличие зависит от выбранного предложения
      */
@@ -247,7 +247,9 @@ class ProductCard
             return self::IN_STOCK;
         }
 
-        return \Yii::$app->cms->cmsSite->shopSite->is_show_product_no_quantity ? self::ON_ORDER : self::OUT_OF_STOCK;
+        $isOrder = $this->getAction() === self::ACTION_CART || \Yii::$app->cms->cmsSite->shopSite->is_show_product_no_quantity;
+
+        return $isOrder ? self::ON_ORDER : self::OUT_OF_STOCK;
     }
 
     /**

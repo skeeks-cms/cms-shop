@@ -132,6 +132,7 @@ try {
     $id['без цены'] = $make(['prices' => []]);
     $id['в долларах'] = $make(['prices' => [$retail => [12.5, 'USD']]]);
     $id['остаток ноль'] = $make(['stock' => [$store => 0]]);
+    $id['ноль без остатка'] = $make(['prices' => [$retail => 0], 'stock' => [$store => 0]]);
     $id['остаток меньше нуля'] = $make(['stock' => [$store => 5, $second => -7]]);
     $id['сумма по складам'] = $make(['stock' => [$store => 5, $second => 0]]);
     $id['без строк остатка'] = $make(['stock' => []]);
@@ -244,7 +245,7 @@ try {
 
     // Наличие и кнопка
     $state = ['availability_code', 'action'];
-    foreach (['остаток ноль' => ['out_of_stock', 'more'], 'остаток меньше нуля' => ['out_of_stock', 'more'], 'сумма по складам' => ['in_stock', 'cart'], 'без строк остатка' => [null, 'cart'], 'на чужом складе' => [null, 'cart'],
+    foreach (['остаток ноль' => ['out_of_stock', 'more'], 'ноль без остатка' => ['out_of_stock', 'more'], 'остаток меньше нуля' => ['out_of_stock', 'more'], 'сумма по складам' => ['in_stock', 'cart'], 'без строк остатка' => [null, 'cart'], 'на чужом складе' => [null, 'cart'],
         'у поставщика' => ['in_stock', 'cart'], 'с предложениями' => [null, 'more'], 'с предложениями и своим остатком' => [null, 'more'], 'ноль' => ['in_stock', 'more'], 'без цены' => ['in_stock', 'more']] as $kind => $expected) {
         same($expected, $part($kind, $state), "$kind: наличие и кнопка");
     }
@@ -254,9 +255,13 @@ try {
     same('more', $set('ноль')['action'], 'заказ без остатка не открывает корзину товару без цены');
     $settings(['prices', 'cart', 'button_no_price']);
     same('cart', $set('ноль')['action'], 'корзина для товара без цены');
+    same(['Под заказ', 'on_order', 'cart'], $part('ноль без остатка', ['availability', 'availability_code', 'action']), 'без цены и остатка, но в корзину можно — под заказ');
+    same(['in_stock', 'cart'], $part('ноль', $state), 'без цены, остаток есть');
+    same(['out_of_stock', 'more'], $part('остаток ноль', $state), 'правило товара без цены не делает доступным товар с ценой');
     same('more', $set('с предложениями')['action'], 'товар с предложениями — только «подробнее»');
     check($card('ноль')->isFreeCartAction() && !$card('простой')->isFreeCartAction(), 'правило товара без цены');
     $settings(['prices', 'button_no_price', 'product_no_quantity']);
+    same(['on_order', 'more'], $part('остаток ноль', $state), 'корзина выключена, но заказ без остатка разрешён');
     foreach (['простой', 'ноль'] as $kind) {
         same('more', $set($kind)['action'], "$kind: корзина выключена");
         check(!$card($kind)->isFreeCartAction(), "$kind: корзина выключена, правило товара без цены не действует");
