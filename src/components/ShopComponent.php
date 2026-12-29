@@ -177,6 +177,8 @@ class ShopComponent extends Component implements BootstrapInterface
             });
         }
 
+        \skeeks\cms\shop\helpers\ProductWidgetCache::register();
+
         if ($application instanceof Application) {
             // «Расчёты» в карточках компании и клиента, «Оплата услуги» в услуге (П4б).
             \skeeks\cms\shop\payment\AllocationCardBlocks::register();

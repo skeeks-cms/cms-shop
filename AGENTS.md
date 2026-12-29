@@ -107,6 +107,17 @@ CmsLog независимо от контроллера или GPD; show_counter
 
 Для системных расписаний магазина и GPD читать [docs/system-shop-jobs.md](docs/system-shop-jobs.md).
 
+## Кеш товарных блоков
+
+Блок ContentElementsCmsWidget с contentElementClass ShopCmsContentElement (или
+наследником) считается на каждый показ: helpers\ProductWidgetCache перед run()
+выключает оба кеша виджета, enabledRunCache и is_cache, поверх шаблона и
+сохранённых настроек. Блоки остальных записей хранятся как прежде. Ускорять
+товарные блоки — групповой загрузкой данных, а не хранением готовой карточки.
+Свой блок с товарами на другом виджете или beginCache подчиняется тому же правилу.
+Тест tests/product-widget-cache.php принимает Composer autoload
+(short_open_tag=1), базы и сайта не требует.
+
 ## Кеш настроек магазина
 
 CmsSite::getShopSite сохраняет контракт ActiveQuery и кеширует запрос конкретного
