@@ -238,7 +238,8 @@ class ShopUser extends ActiveRecord
      */
     public function getQuantity()
     {
-        return $this->shopOrder->quantity;
+        // Корзины ещё нет: заказ ради нуля в шапке не собирается.
+        return $this->isNewRecord && !$this->_newShopOrder ? 0.0 : $this->shopOrder->quantity;
     }
 
 
@@ -250,7 +251,7 @@ class ShopUser extends ActiveRecord
      */
     public function getMoney()
     {
-        return $this->shopOrder->calcMoney;
+        return $this->isNewRecord && !$this->_newShopOrder ? \Yii::$app->money->newMoney() : $this->shopOrder->calcMoney;
 
         /*$money = \Yii::$app->money->newMoney();
 

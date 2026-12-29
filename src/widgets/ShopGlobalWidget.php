@@ -10,7 +10,13 @@ namespace skeeks\cms\shop\widgets;
 
 use skeeks\cms\helpers\UrlHelper;
 use skeeks\cms\shop\assets\ShopAsset;
+use skeeks\cms\shop\helpers\PriceCalculation;
+use skeeks\cms\shop\models\ShopDelivery;
+use skeeks\cms\shop\models\ShopPaySystem;
+use skeeks\cms\shop\models\ShopPersonType;
+use skeeks\cms\shop\models\ShopSite;
 use yii\base\Widget;
+use yii\caching\TagDependency;
 use yii\helpers\ArrayHelper;
 use yii\helpers\Json;
 use yii\helpers\Url;
@@ -71,7 +77,7 @@ class ShopGlobalWidget extends Widget
         if (static::$isRegisteredAssets === false && !\Yii::$app->request->isPjax) {
             ShopAsset::register($this->getView());
             $options = (array)$this->clientOptions;
-            $options['cartData'] = \Yii::$app->shop->shopUser->shopOrder->jsonSerialize();
+            $options['cartData'] = $this->cartData();
 
             $options = Json::encode($options);
 
@@ -87,6 +93,32 @@ JS
         }
 
         return parent::run();
+    }
+
+    /**
+     * Корзина посетителя для скрипта. У гостя без корзины она у всех одна и та же, пустая: ради неё заказ не собирается на каждой странице.
+     *
+     * @return array
+     */
+    protected function cartData()
+    {
+        $shop = \Yii::$app->shop;
+        $controller = \Yii::$app->controller;
+        // Страницам корзины и своему расчёту в проекте — прежний порядок.
+        if (!\Yii::$app->user->isGuest || !$shop->shopUser->isNewRecord || !PriceCalculation::isStandard($shop)
+            || ($controller && $controller->module && $controller->module->id === 'shop')) {
+            return $shop->shopUser->shopOrder->jsonSerialize();
+        }
+        $tags = [];
+        foreach ([ShopSite::class, ShopDelivery::class, ShopPaySystem::class, ShopPersonType::class] as $class) {
+            $tags[] = (new $class())->getTableCacheTag();
+        }
+        $data = \Yii::$app->cache->getOrSet([__METHOD__, \Yii::$app->skeeks->site->id, \Yii::$app->language, \Yii::$app->money->currencyCode, \Yii::$app->money->currency_symbol], function () use ($shop) {
+            return Json::encode($shop->shopUser->shopOrder->jsonSerialize());
+        }, 300, new TagDependency(['tags' => $tags]));
+
+        // Код и время у каждого заказа свои, а заказа здесь нет.
+        return array_merge(Json::decode($data), ['code' => '', 'status_at' => (string)time()]);
     }
 
 
