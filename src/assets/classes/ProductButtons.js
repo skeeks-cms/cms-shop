@@ -104,12 +104,12 @@
     $(document).on('keydown', '[data-sx-closed] .sx-adult-block-text', function (event) {
         if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); $(this).click(); }
     });
-    // Блок стоит в своей шапке или подвале, и окна на странице нет: согласие спросит страница товара.
+    // Блок стоит в своей шапке или подвале, и окна на странице нет: согласие спросит страница товара. Перехват — штатный обработчик событие останавливает.
     document.addEventListener('click', function (event) {
         var cover = event.target.closest && event.target.closest('[data-sx-closed] .sx-adult-block');
         var link = cover && !document.getElementById('sx-adult-modal') && cover.closest('[data-sx-closed]').querySelector('a[href]');
         if (link) { window.location.href = link.href; }
-    });
+    }, true);
     $(document).on('ajaxSuccess', function (event, xhr, settings) {
         if (typeof settings.data === 'string' && /(^|&)is_allow=/.test(settings.data) && $('[data-sx-closed]').length) { window.location.reload(); }
     });
