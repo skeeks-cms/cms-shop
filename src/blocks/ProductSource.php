@@ -22,6 +22,7 @@ use skeeks\siteblocks\source\ListTrait;
 use skeeks\siteblocks\source\Param;
 use skeeks\siteblocks\source\Properties;
 use skeeks\siteblocks\source\Sections;
+use skeeks\siteblocks\source\SignedSource;
 use skeeks\siteblocks\source\SourceContext;
 use skeeks\siteblocks\source\SourceInterface;
 use skeeks\siteblocks\template\Type;
@@ -36,12 +37,15 @@ use yii\web\View;
  * Класс загружает только пакет skeeks/cms-site-blocks (params['siteBlocks']['sources']), без него он никому не нужен.
  * Правил цены, скидки, наличия и кнопки здесь нет: они в ProductCard, а какие товары магазин показывает — в ShopComponent.
  */
-final class ProductSource implements SourceInterface, CountedSource, CheckedParams, ElementSource
+final class ProductSource implements SourceInterface, CountedSource, CheckedParams, ElementSource, SignedSource
 {
     use ListTrait;
 
     /** @var array|null отметки посетителя: читаются один раз на страницу, источник живёт столько же */
     private $marks;
+    /** @var array<string, array{0: PriceSet|null, 1: string|null, 2: ProductSignature|null}> набор цен и общая часть подписи: одни на страницу, просмотр «как гость» — отдельно */
+    private $sets = [];
+    private $isRefreshed = false;
 
     private const IMAGES = 20;
     /** Поля, которые отвечает сама карточка: ProductCard::getVisitorData(). */
@@ -137,7 +141,11 @@ final class ProductSource implements SourceInterface, CountedSource, CheckedPara
 
     public function load(array $params, SourceContext $context): ItemList
     {
-        $ids = $this->ids($params, $context);
+        return $this->loadIds($this->ids($params, $context), $params, $context);
+    }
+
+    public function loadIds(array $ids, array $params, SourceContext $context): ItemList
+    {
         $uses = array_values(array_filter([...self::CARD, 'image', 'images', 'brand', 'collection', 'props'], fn ($field) => $context->uses($field)));
         $isImage = array_intersect(['image', 'images'], $uses);
         $models = $ids ? ShopCmsContentElement::find()->andWhere([ShopCmsContentElement::tableName().'.id' => $ids])
@@ -215,10 +223,49 @@ final class ProductSource implements SourceInterface, CountedSource, CheckedPara
         return $rows;
     }
 
-    /** Цена и наличие меняются мимо моделей и у посетителей разные: хранить готовый блок нельзя. */
+    /** Цена и наличие меняются мимо моделей — их сверяет signature(). У посетителей они разные — в ключе их набор цен. */
     public function cache(array $params, SourceContext $context): ?CacheRule
     {
-        return null;
+        // Раз на страницу: остальные блоки берут настройки из той же памяти.
+        $this->isRefreshed = $this->isRefreshed || ProductSignature::refreshSettings();
+        $tags = ContentRecords::tags($this->contentId($context), $context, '');
+        if ($tags === null) {
+            return $context->live('доступ к записям выдаётся отдельно');
+        }
+        [$set, $why] = $this->set($context);
+        if (!$set) {
+            return $context->live((string)$why);
+        }
+
+        return new CacheRule([...$tags, DataTags::tree((int)$context->site->id), DataTags::files(), (new ShopBrand)->getTableCacheTag(), (new ShopCollection)->getTableCacheTag()], $set->key);
+    }
+
+    public function visible(array $ids, array $params, SourceContext $context): array
+    {
+        // Названные номерами — перечень короткий: он собирается целиком, и вернувшийся в продажу товар виден сразу.
+        return isset($params['ids']) ? $this->ids($params, $context)
+            : array_values(array_intersect($ids, self::column($this->select(['ids' => array_map('strval', $ids)] + $params, $context))));
+    }
+
+    public function signature(array $ids, array $params, SourceContext $context): ?string
+    {
+        [, , $signature] = $this->set($context);
+
+        return $signature->of($ids, $context->uses('labels'), $context->uses('brand'), array_map('intval', $params['ids'] ?? []), $why) ?? $context->live((string)$why);
+    }
+
+    /** @return array{0: PriceSet|null, 1: string|null, 2: ProductSignature|null} */
+    private function set(SourceContext $context): array
+    {
+        $shop = \Yii::$app->shop;
+        $user = $shop->findShopUser();
+        $key = implode('-', [(int)$context->site->id, (int)\Yii::$app->user->id, $user ? (int)$user->id : 0]);
+        if (!isset($this->sets[$key])) {
+            $set = PriceSet::find($shop, $why);
+            $this->sets[$key] = [$set, $why, $set ? new ProductSignature($shop, $set) : null];
+        }
+
+        return $this->sets[$key];
     }
 
     public function placeScopes(array $params, SourceContext $context): array
@@ -276,8 +323,7 @@ final class ProductSource implements SourceInterface, CountedSource, CheckedPara
             ->andWhere("m.id = $table.main_cce_id")->andWhere(['>', new Expression('IF(mp.product_type = :offer, parent.image_id, m.image_id)', [':offer' => ShopProduct::TYPE_OFFER]), 0]);
     }
 
-    /** @return int[] номера товаров блока по порядку */
-    private function ids(array $params, SourceContext $context): array
+    public function ids(array $params, SourceContext $context): array
     {
         $query = $this->select($params, $context);
         $skip = $params['skip'] ?? 0;

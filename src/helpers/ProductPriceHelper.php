@@ -87,33 +87,8 @@ class ProductPriceHelper extends Component
         $money = clone $price->money;
 
         $applyedShopDiscounts = [];
-        $shopDiscounts = [];
 
-        /**
-         * @var ShopDiscount $shopDiscount
-         */
-        $shopDiscountsTmp = self::getShopDiscounts();
-
-        if ($shopDiscountsTmp) {
-            foreach ($shopDiscountsTmp as $shopDiscount) {
-                
-                //Если роли не выбраны то скидка недоступна
-                if (!$shopDiscount->cmsUserRoles) {
-                    //$shopDiscounts[$shopDiscount->id] = $shopDiscount;
-                    continue;
-                }
-                
-                foreach ($shopDiscount->cmsUserRoles as $role)
-                {
-                    if (\Yii::$app->authManager->checkAccess($this->shopOrder->cmsUser ? $this->shopOrder->cmsUser->id : null, $role->name)) {
-                        $shopDiscounts[$shopDiscount->id] = $shopDiscount;
-                        continue;
-                    }
-                }
-                
-                
-            }
-        }
+        $shopDiscounts = static::getUserShopDiscounts($this->shopOrder->cmsUser ? $this->shopOrder->cmsUser->id : null);
 
         if ($this->shopOrder->shopDiscountCoupons) {
             foreach ($this->shopOrder->shopDiscountCoupons as $discountCoupon) {
@@ -178,6 +153,28 @@ class ProductPriceHelper extends Component
         $this->_minPrice = $price;
         $this->_applyedDiscounts = $applyedShopDiscounts;
     }
+    /**
+     * Скидки на товары, доступные покупателю заказа по ролям; купоны заказа — отдельно.
+     *
+     * @param int|null $userId покупатель, null — гость
+     * @return ShopDiscount[] номер скидки => скидка
+     */
+    static public function getUserShopDiscounts($userId = null)
+    {
+        $result = [];
+        foreach (self::getShopDiscounts() as $shopDiscount) {
+            // Если роли не выбраны, то скидка недоступна
+            foreach ($shopDiscount->cmsUserRoles as $role) {
+                if (\Yii::$app->authManager->checkAccess($userId, $role->name)) {
+                    $result[$shopDiscount->id] = $shopDiscount;
+                    break;
+                }
+            }
+        }
+
+        return $result;
+    }
+
     static public function getShopDiscounts()
     {
         if (self::$_shopDiscounts === false) {

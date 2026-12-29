@@ -223,6 +223,12 @@ class ShopComponent extends Component implements BootstrapInterface
      */
     public function getBaseTypePrice()
     {
+        // Типы цен уже прочитаны — основной среди них.
+        foreach ($this->_baseTypePrice ? [] : ($this->_shopTypePrices ?: []) as $typePrice) {
+            if ($typePrice->is_default == 1) {
+                return $this->_baseTypePrice = $typePrice;
+            }
+        }
         if (!$this->_baseTypePrice) {
             $this->_baseTypePrice = \Yii::$app->skeeks->site->getShopTypePrices()->andWhere(['is_default' => 1])->one();
         }
@@ -466,10 +472,10 @@ class ShopComponent extends Component implements BootstrapInterface
         $session = \Yii::$app->session;
         $id = $session->getHasSessionId() || $session->getIsActive() ? $session->get($this->sessionFuserName) : null;
         if (\Yii::$app->user->isGuest) {
-            return $id ? ShopUser::findOne($id) : null;
+            return $id ? $this->_shopUser = ShopUser::findOne($id) : null;
         }
         // Только что вошёл с корзиной гостя: их объединяет прежний порядок.
-        return $id ? $this->getShopUser() : ShopUser::findOne(['cms_user_id' => \Yii::$app->user->id, 'cms_site_id' => \Yii::$app->skeeks->site->id]);
+        return $id ? $this->getShopUser() : $this->_shopUser = ShopUser::findOne(['cms_user_id' => \Yii::$app->user->id, 'cms_site_id' => \Yii::$app->skeeks->site->id]);
     }
 
     /**
