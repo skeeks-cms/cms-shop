@@ -15,9 +15,13 @@ class ProductCardRelations
     /**
      * @param ShopCmsContentElement[] $models товары страницы
      * @param \skeeks\cms\shop\components\ShopComponent $shop
+     * @param string[]|null $need что нужно карточкам: константы ProductCardData; null — всё
      */
-    public static function load(array $models, $shop)
+    public static function load(array $models, $shop, $need = null)
     {
+        $isNeed = static function ($part) use ($need) {
+            return $need === null || in_array($part, $need, true);
+        };
         $models = array_values(array_filter($models, static function ($model) {
             return $model instanceof ShopCmsContentElement && $model->shopProduct instanceof ShopProduct;
         }));
@@ -25,9 +29,11 @@ class ProductCardRelations
             return;
         }
         $products = self::products($models);
-        self::attach($products, 'measure', 'measure_code');
-        self::attach($products, 'baseProductPrice', 'id');
-        self::attach($products, 'shopProductPrices', 'id');
+        if ($isNeed(ProductCardData::PRICE)) {
+            self::attach($products, 'measure', 'measure_code');
+            self::attach($products, 'baseProductPrice', 'id');
+            self::attach($products, 'shopProductPrices', 'id');
+        }
 
         // Чьи название и фото показывает карточка: главный товар, родитель предложения, главный товар родителя.
         $elements = $models;
@@ -42,22 +48,25 @@ class ProductCardRelations
             $parentElements = self::attach($parents, 'cmsContentElement', 'id');
             self::attach($parentElements, 'shopProduct', 'id');
             $level = array_merge($mains, $parentElements);
-            self::attach($level, 'image', 'image_id');
+            if ($isNeed(ProductCardData::IMAGES)) {
+                self::attach($level, 'image', 'image_id');
+            }
             $elements = array_merge($elements, $level);
         }
-        $added = array_slice($elements, count($models));
-        self::attach($added, 'images', 'id');
+        if ($isNeed(ProductCardData::IMAGES)) {
+            self::attach(array_slice($elements, count($models)), 'images', 'id');
+        }
 
         // Поля: метки и названия предложений.
         $shared = new \ArrayObject();
         foreach ($elements as $element) {
             $element->shareCardProperties($shared);
         }
-        self::attach($shop->cmsContentPropertyStiker ? $elements : array_filter($elements, static function ($element) {
+        self::attach($isNeed(ProductCardData::LABELS) && $shop->cmsContentPropertyStiker ? $elements : array_filter($elements, static function ($element) {
             return $element->shopProduct && $element->shopProduct->isOfferProduct;
         }), 'relatedElementProperties', 'id');
 
-        $withOffers = array_filter($products, static function ($product) {
+        $withOffers = !$isNeed(ProductCardData::PRICE) ? [] : array_filter($products, static function ($product) {
             return $product->isOffersProduct;
         });
         if ($withOffers && $shop->shopUser && ($order = $shop->shopUser->shopOrder)) {

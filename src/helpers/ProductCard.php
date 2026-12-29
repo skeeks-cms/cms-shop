@@ -51,14 +51,18 @@ class ProductCard
     /**
      * @param ShopCmsContentElement $model
      * @param ProductCardData|null  $cardData данные списка; без них карточка загружает своё сама
+     * @param bool                  $isPrice  нужны ли цена, наличие и кнопка; без них карточка — только название, фото, адрес и метки
      */
-    public function __construct(ShopCmsContentElement $model, $cardData = null)
+    public function __construct(ShopCmsContentElement $model, $cardData = null, $isPrice = true)
     {
         $this->model = $model;
         $this->shopProduct = $model->shopProduct;
         $this->infoModel = self::infoModel($model);
-        $this->priceHelper = \Yii::$app->shop->shopUser->getProductPriceHelper($model);
         $this->data = $cardData instanceof ProductCardData && $cardData->hasProduct($this->shopProduct->id) ? $cardData : null;
+        if (!$isPrice) {
+            return;
+        }
+        $this->priceHelper = \Yii::$app->shop->shopUser->getProductPriceHelper($model);
 
         $stock = $this->data ? $this->data->getStoreProducts($this->shopProduct->id)
             : $this->shopProduct->getShopStoreProducts(\Yii::$app->shop->allStores)->all();
@@ -258,19 +262,23 @@ class ProductCard
      * При скрытой цене пусты и старая цена, и скидка. Типа цены, закупочной цены, количества и складов здесь нет и быть не должно.
      * Избранное и сравнение личные и меняются отдельно от цены — getVisitorMarks().
      *
+     * @param string[]|null $fields только эти поля; единицу и метки, которых здесь нет, набор не читает
      * @return array
      */
-    public function getVisitorData()
+    public function getVisitorData($fields = null)
     {
+        $isNeed = static function ($field) use ($fields) {
+            return $fields === null || in_array($field, $fields, true);
+        };
         $isPrice = $this->isPriceVisible && $this->isPricePositive;
         $isOldPrice = $isPrice && $this->isDiscount;
         $from = $isPrice && $this->isPriceFrom() ? \Yii::t('skeeks/shop/app', 'from').' ' : '';
         $percent = $isPrice ? $this->getDiscountPercent() : null;
         $availability = $this->getAvailability();
         $action = $this->getAction();
-        $measure = $this->shopProduct->measure;
+        $measure = $isNeed('unit') ? $this->shopProduct->measure : null;
 
-        return [
+        $data = [
             'id'                => (int)$this->shopProduct->id,
             'name'              => (string)$this->getName(),
             'url'               => $this->getUrl(),
@@ -283,8 +291,10 @@ class ProductCard
             'availability_code' => $availability,
             'action'            => $action,
             'action_text'       => $action === self::ACTION_CART ? \Yii::t('skeeks/shop/app', 'To cart') : \Yii::t('skeeks/shop/app', 'More details'),
-            'labels'            => $this->visitorLabels(),
+            'labels'            => $isNeed('labels') ? $this->visitorLabels() : [],
         ];
+
+        return $fields === null ? $data : array_intersect_key($data, array_flip($fields));
     }
 
     /**

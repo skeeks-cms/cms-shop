@@ -10,6 +10,12 @@ use yii\helpers\ArrayHelper;
  */
 class ProductCardData
 {
+    /** Parts for load(): MARKS are the visitor's favorite and comparison flags. */
+    const PRICE = 'price';
+    const LABELS = 'labels';
+    const IMAGES = 'images';
+    const MARKS = 'marks';
+
     private $products = [];
     private $storeProducts = [];
     private $favorites = [];
@@ -18,9 +24,10 @@ class ProductCardData
     /**
      * @param \skeeks\cms\shop\models\ShopCmsContentElement[] $models Current page only.
      * @param \skeeks\cms\shop\components\ShopComponent $shop
+     * @param string[]|null $need Null: everything a standard card shows. Otherwise the parts the template prints; a card must not ask for the rest.
      * @return static
      */
-    public static function load(array $models, $shop)
+    public static function load(array $models, $shop, $need = null)
     {
         $data = new static();
         foreach ($models as $model) {
@@ -32,9 +39,21 @@ class ProductCardData
             return $data;
         }
 
-        ProductCardRelations::load($models, $shop);
+        ProductCardRelations::load($models, $shop, $need);
 
         $ids = array_keys($data->products);
+        if ($need === null || in_array(self::PRICE, $need, true)) {
+            $data->loadStock($ids, $shop);
+        }
+        if ($need === null || in_array(self::MARKS, $need, true)) {
+            $data->loadMarks($ids, $shop);
+        }
+
+        return $data;
+    }
+
+    private function loadStock(array $ids, $shop)
+    {
         $stores = $shop->allStores;
         $query = ShopStoreProduct::find()->andWhere(['shop_product_id' => $ids]);
         // Match ShopProduct::getShopStoreProducts(): an empty store list adds no filter.
@@ -42,15 +61,17 @@ class ProductCardData
             $query->andWhere(['shop_store_id' => ArrayHelper::map($stores, 'id', 'id')]);
         }
         foreach ($query->all() as $storeProduct) {
-            $data->storeProducts[$storeProduct->shop_product_id][] = $storeProduct;
+            $this->storeProducts[$storeProduct->shop_product_id][] = $storeProduct;
         }
+    }
 
+    private function loadMarks(array $ids, $shop)
+    {
         // Keep the original owner relations; a guest never reads another user's flags.
-        $data->favorites = array_fill_keys($shop->cart->getShopFavoriteProducts()
+        $this->favorites = array_fill_keys($shop->cart->getShopFavoriteProducts()
             ->andWhere(['shop_product_id' => $ids])->select('shop_product_id')->column(), true);
-        $data->comparisons = array_fill_keys($shop->shopUser->getCmsCompareElements()
+        $this->comparisons = array_fill_keys($shop->shopUser->getCmsCompareElements()
             ->andWhere(['cms_content_element_id' => $ids])->select('cms_content_element_id')->column(), true);
-        return $data;
     }
 
     public function hasProduct($id)

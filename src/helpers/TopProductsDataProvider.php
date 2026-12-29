@@ -107,12 +107,12 @@ class TopProductsDataProvider extends ActiveDataProvider
         $limit = (int)$query->limit;
         $table = ShopCmsContentElement::tableName();
         $db = $this->db ?: ShopCmsContentElement::getDb();
-        $border = (new \yii\db\Query())->select($column)->from($table)->orderBy([$column => SORT_DESC])->offset(self::WINDOW - 1)->limit(1)->scalar($db);
-        if (!is_numeric($border)) {
+        $border = self::border($column, $db);
+        if ($border === null) {
             return null; // записей меньше окна: полный запрос и так мал
         }
         // На одно значение больше: равные на границе набора тоже видны.
-        $rows = (clone $query)->select(["$table.id", 'sx_top' => "$table.$column"])->andWhere(['>', "$table.$column", (int)$border])
+        $rows = (clone $query)->select(["$table.id", 'sx_top' => "$table.$column"])->andWhere(['>', "$table.$column", $border])
             ->orderBy(["$table.$column" => SORT_DESC])->limit($limit + 1)
             ->createCommand($db)->queryAll();
         if (count($rows) <= $limit || count(array_unique(array_column($rows, 'sx_top'))) !== count($rows)) {
@@ -120,6 +120,18 @@ class TopProductsDataProvider extends ActiveDataProvider
         }
 
         return array_map('intval', array_column(array_slice($rows, 0, $limit), 'id'));
+    }
+
+    /**
+     * Значение порядка у записи номер WINDOW: выше него — верхние записи таблицы, читается из индекса.
+     *
+     * @return int|null null — записей меньше
+     */
+    public static function border($column, $db)
+    {
+        $border = (new \yii\db\Query())->select($column)->from(ShopCmsContentElement::tableName())->orderBy([$column => SORT_DESC])->offset(self::WINDOW - 1)->limit(1)->scalar($db);
+
+        return is_numeric($border) ? (int)$border : null;
     }
 
     /**

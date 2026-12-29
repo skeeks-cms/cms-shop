@@ -318,6 +318,33 @@ try {
         $listed = new ProductCard($all[$one], $data);
         same($card($kind)->getVisitorData() + $card($kind)->getVisitorMarks(), $listed->getVisitorData() + $listed->getVisitorMarks(), "$kind: с данными списка и без них");
     }
+    // Набор по частям: те же значения, а чего не просили — ни в ответе, ни в запросах к базе
+    $sticker->setValue($shop, skeeks\cms\models\CmsContentProperty::findOne($label['many']));
+    foreach ($id as $kind => $one) {
+        $full = $card($kind)->getVisitorData();
+        foreach ([['price', 'old_price'], ['availability_code', 'action'], ['unit'], ['labels'], ['name']] as $fields) {
+            same(array_intersect_key($full, array_flip($fields)), $card($kind)->getVisitorData($fields), "$kind: ".implode(', ', $fields));
+        }
+        $fresh = $models([$one]);
+        $light = ProductCardData::load($fresh, $shop, [ProductCardData::LABELS]);
+        same(array_intersect_key($full, array_flip(['id', 'name', 'url', 'labels'])), (new ProductCard($fresh[$one], $light, false))->getVisitorData(['id', 'name', 'url', 'labels']), "$kind: карточка без цены");
+    }
+    $sql = static function ($call) {
+        Yii::getLogger()->flushInterval = PHP_INT_MAX;
+        $from = count(Yii::getLogger()->messages);
+        $call();
+
+        return implode("\n", array_map(static function ($m) { return is_string($m[0]) ? $m[0] : ''; }, array_slice(Yii::getLogger()->messages, $from)));
+    };
+    foreach ([[[], ['shop_product_price', 'shop_store_product', 'shop_favorite', 'cms_compare', 'cms_measure', 'cms_storage_file']], [[ProductCardData::PRICE], ['shop_favorite', 'cms_compare', 'cms_storage_file']], [[ProductCardData::MARKS], ['shop_product_price', 'shop_store_product']]] as [$need, $tables]) {
+        $fresh = $models(array_values($id));
+        $got = $sql(static function () use ($fresh, $shop, $need) { ProductCardData::load($fresh, $shop, $need); });
+        foreach ($tables as $table) {
+            check(strpos($got, "FROM `$table") === false, 'загружено лишнее для '.json_encode($need).": $table");
+        }
+    }
+    $sticker->setValue($shop, null);
+
     new ProductCard($all[$id['простой']], $data);
     $queries = static function () {
         return count(array_filter(Yii::getLogger()->messages, static function ($m) {
