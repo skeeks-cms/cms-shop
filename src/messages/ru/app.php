@@ -435,4 +435,9 @@ return
         "Marketing"                                     => 'Маркетинг',
         "Weight and dimensions of goods with packaging" => 'Вес и размеры товара с упаковкой',
         "Favorite products"                             => 'Избранные товары',
+        "from"                                          => 'от',
+        "To cart"                                       => 'В корзину',
+        "More details"                                  => 'Подробнее',
+        "On order"                                      => 'Под заказ',
+        "Out of stock"                                  => 'Нет в наличии',
     ];
