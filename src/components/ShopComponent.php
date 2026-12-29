@@ -451,6 +451,28 @@ class ShopComponent extends Component implements BootstrapInterface
     }
 
     /**
+     * Покупатель, если он уже есть: в отличие от getShopUser() никого не создаёт, корзины не объединяет и сеанс не открывает.
+     *
+     * @return ShopUser|null null — отметок и корзины у посетителя нет
+     */
+    public function findShopUser()
+    {
+        if ($this->_shopUser instanceof ShopUser) {
+            return $this->_shopUser->isNewRecord ? null : $this->_shopUser;
+        }
+        if (\Yii::$app instanceof \yii\console\Application) {
+            return null;
+        }
+        $session = \Yii::$app->session;
+        $id = $session->getHasSessionId() || $session->getIsActive() ? $session->get($this->sessionFuserName) : null;
+        if (\Yii::$app->user->isGuest) {
+            return $id ? ShopUser::findOne($id) : null;
+        }
+        // Только что вошёл с корзиной гостя: их объединяет прежний порядок.
+        return $id ? $this->getShopUser() : ShopUser::findOne(['cms_user_id' => \Yii::$app->user->id, 'cms_site_id' => \Yii::$app->skeeks->site->id]);
+    }
+
+    /**
      * @param ShopUser $shopCart
      * @return $this
      */

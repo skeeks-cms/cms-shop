@@ -15,6 +15,7 @@ use skeeks\siteblocks\source\CacheRule;
 use skeeks\siteblocks\source\CheckedParams;
 use skeeks\siteblocks\source\ContentRecords;
 use skeeks\siteblocks\source\CountedSource;
+use skeeks\siteblocks\source\ElementSource;
 use skeeks\siteblocks\source\Files;
 use skeeks\siteblocks\source\ItemList;
 use skeeks\siteblocks\source\ListTrait;
@@ -27,6 +28,7 @@ use skeeks\siteblocks\template\Type;
 use yii\db\ActiveQuery;
 use yii\db\Expression;
 use yii\db\Query;
+use yii\web\View;
 
 /**
  * Товары в блоке сайта: <sx-block type="product" sort="popular" limit="8" view="product-card"></sx-block>.
@@ -34,9 +36,12 @@ use yii\db\Query;
  * Класс загружает только пакет skeeks/cms-site-blocks (params['siteBlocks']['sources']), без него он никому не нужен.
  * Правил цены, скидки, наличия и кнопки здесь нет: они в ProductCard, а какие товары магазин показывает — в ShopComponent.
  */
-final class ProductSource implements SourceInterface, CountedSource, CheckedParams
+final class ProductSource implements SourceInterface, CountedSource, CheckedParams, ElementSource
 {
     use ListTrait;
+
+    /** @var array|null отметки посетителя: читаются один раз на страницу, источник живёт столько же */
+    private $marks;
 
     private const IMAGES = 20;
     /** Поля, которые отвечает сама карточка: ProductCard::getVisitorData(). */
@@ -70,7 +75,7 @@ final class ProductSource implements SourceInterface, CountedSource, CheckedPara
         $code = 'Наличие — item.availability (текст) и item.availability_code: in_stock, on_order, out_of_stock. Количество не выводится';
         $price = 'Цена для этого посетителя — item.price, цена до скидки — item.old_price';
         $percent = 'Скидка — item.discount, готовая строка вида -10%';
-        $button = 'Действие — item.action (cart или more), подпись — item.action_text';
+        $button = 'Готовая кнопка — {% cart_button item %}';
 
         return Type::object('product', fn () => [
             'id' => Type::int()->about('Номер', '90'),
@@ -139,7 +144,40 @@ final class ProductSource implements SourceInterface, CountedSource, CheckedPara
             ->with(['shopProduct', ...($isImage ? ['image'] : []), ...(in_array('images', $uses, true) ? ['images'] : [])])->indexBy('id')->all() : [];
         $models = array_values(array_filter(array_map(fn ($id) => $models[$id] ?? null, $ids), fn ($model) => $model && $model->shopProduct));
 
-        return new ItemList($this->rows($models, $uses, (bool)$isImage, $context), array_map(fn ($model) => "content_element:{$model->id}", $models));
+        return new ItemList($this->rows($models, $uses, (bool)$isImage, $context), array_map(fn ($model) => "content_element:{$model->id}", $models), null, [], $this->covers($models));
+    }
+
+    /** Штатное закрытие товара 18+: поверх карточки, что бы ни выводил шаблон. @return array<int, string> */
+    private function covers(array $models): array
+    {
+        $covers = [];
+        foreach ($models as $i => $model) {
+            if ($html = \Yii::$app->adult->renderBlocked($model)) {
+                $covers[$i] = '<div class="sx-adult-cover '.\Yii::$app->adult->renderCssClass($model)."\">$html</div>";
+            }
+        }
+        $covers && ($view = \Yii::$app->get('view', false)) instanceof View && ProductButtons::register($view);
+
+        return $covers;
+    }
+
+    public static function elements(): array
+    {
+        return [CartButtonTag::class, FavoriteButtonTag::class, CompareButtonTag::class];
+    }
+
+    public function fill(array $places, SourceContext $context, ?string $preview): array
+    {
+        if ($preview === null && ($view = \Yii::$app->get('view', false)) instanceof View) {
+            ProductButtons::register($view);
+        }
+        $kinds = [FavoriteButtonTag::tagName() => 'favorite', CompareButtonTag::tagName() => 'compare'];
+        $isMark = (bool)array_filter($places, fn ($place) => isset($kinds[$place->name]));
+        $marks = $isMark && $preview === null ? $this->marks ??= ProductCardData::visitorMarks(\Yii::$app->shop) : [];
+
+        return array_map(fn ($place) => isset($kinds[$place->name])
+            ? ProductButtons::mark($kinds[$place->name], $place->record, $place->args, isset($marks[$kinds[$place->name]][$place->record['id']]), $preview !== null)
+            : ProductButtons::cart($place->record, $place->args, $preview !== null), $places);
     }
 
     /**

@@ -1,0 +1,11 @@
+/* Кнопки товара в блоках. Вид задаёт автор: у правил наименьший вес, любое его правило сильнее. */
+:where(.sx-favorite-button, .sx-compare-button) { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 44px; min-height: 44px; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+:where(.sx-favorite-button.is-active) .sx-button-icon { fill: currentColor; }
+:where(.sx-compare-button.is-active) { color: var(--site-color-primary, #0185c8); }
+:where(.sx-cart-button, .sx-favorite-button, .sx-compare-button).is-busy { opacity: .6; cursor: progress; }
+:where(.sx-cart-button, .sx-favorite-button, .sx-compare-button):focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.sx-product-buttons-status { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* Закрытие 18+ поверх карточки; кнопки остаются доступны, как у штатной. */
+:where([data-sx-closed]) { position: relative; }
+.sx-adult-cover { position: absolute; top: 0; right: 0; bottom: 0; left: 0; z-index: 8; overflow: hidden; border-radius: inherit; }
+[data-sx-closed] [data-sx-element] { position: relative; z-index: 11; }

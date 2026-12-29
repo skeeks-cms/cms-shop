@@ -68,10 +68,35 @@ class ProductCardData
     private function loadMarks(array $ids, $shop)
     {
         // Keep the original owner relations; a guest never reads another user's flags.
-        $this->favorites = array_fill_keys($shop->cart->getShopFavoriteProducts()
-            ->andWhere(['shop_product_id' => $ids])->select('shop_product_id')->column(), true);
-        $this->comparisons = array_fill_keys($shop->shopUser->getCmsCompareElements()
-            ->andWhere(['cms_content_element_id' => $ids])->select('cms_content_element_id')->column(), true);
+        $this->favorites = array_fill_keys(self::favoriteQuery($shop->cart)->andWhere(['shop_product_id' => $ids])->column(), true);
+        $this->comparisons = array_fill_keys(self::compareQuery($shop->shopUser)->andWhere(['cms_content_element_id' => $ids])->column(), true);
+    }
+
+    /**
+     * All marks of the current visitor, for buttons placed outside a loaded list. A visitor without a shop record has none:
+     * nothing is queried or created.
+     *
+     * @param \skeeks\cms\shop\components\ShopComponent $shop
+     * @return array ['favorite' => [product id => true], 'compare' => [product id => true]]
+     */
+    public static function visitorMarks($shop)
+    {
+        $shopUser = $shop->findShopUser();
+
+        return [
+            'favorite' => $shopUser ? array_fill_keys(self::favoriteQuery($shopUser)->column(), true) : [],
+            'compare'  => $shopUser ? array_fill_keys(self::compareQuery($shopUser)->column(), true) : [],
+        ];
+    }
+
+    private static function favoriteQuery($shopUser)
+    {
+        return $shopUser->getShopFavoriteProducts()->select('shop_product_id');
+    }
+
+    private static function compareQuery($shopUser)
+    {
+        return $shopUser->getCmsCompareElements()->select('cms_content_element_id');
     }
 
     public function hasProduct($id)
