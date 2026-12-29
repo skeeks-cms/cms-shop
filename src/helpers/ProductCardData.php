@@ -32,6 +32,8 @@ class ProductCardData
             return $data;
         }
 
+        ProductCardRelations::load($models, $shop);
+
         $ids = array_keys($data->products);
         $stores = $shop->allStores;
         $query = ShopStoreProduct::find()->andWhere(['shop_product_id' => $ids]);

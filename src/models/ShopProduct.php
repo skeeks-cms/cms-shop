@@ -124,6 +124,29 @@ class ShopProduct extends \skeeks\cms\models\Core
     private $_baseProductPriceValue = null;
     private $_baseProductPriceCurrency = null;
     /**
+     * @var array Самые дешёвые предложения, загруженные списком: условия покупателя => предложение или null
+     */
+    private $_cheapestOffers = [];
+
+    /**
+     * @see \skeeks\cms\shop\helpers\CheapestOffers
+     */
+    public function setCheapestOffer(string $context, ?ShopCmsContentElement $offer)
+    {
+        $this->_cheapestOffers[$context] = $offer;
+    }
+
+    public function hasCheapestOffer(string $context)
+    {
+        return array_key_exists($context, $this->_cheapestOffers);
+    }
+
+    public function getCheapestOffer(string $context)
+    {
+        return $this->_cheapestOffers[$context];
+    }
+
+    /**
      * @inheritdoc
      */
     public static function tableName()

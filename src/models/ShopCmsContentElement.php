@@ -338,8 +338,8 @@ class ShopCmsContentElement extends CmsContentElement
         $result = [];
         //Если это предложение, то надо в заголовок добавить ключевые свойства.
         if ($this->shopProduct && $this->shopProduct->isOfferProduct) {
-            if (\Yii::$app->shop->offerCmsContentProperties) {
-                foreach (\Yii::$app->shop->offerCmsContentProperties as $cmsContentProperty) {
+            if ($offerProperties = $this->offerNameProperties()) {
+                foreach ($offerProperties as $cmsContentProperty) {
                     if ($value = $this->relatedPropertiesModel->getAttribute($cmsContentProperty->code)) {
                         $result[] = $this->relatedPropertiesModel->getAttributeAsText($cmsContentProperty->code);
                     }
@@ -539,8 +539,8 @@ class ShopCmsContentElement extends CmsContentElement
             }
 
             $name = $this->shopProduct->shopProductWhithOffers->cmsContentElement->seoName;
-            if (\Yii::$app->shop->offerCmsContentProperties) {
-                foreach (\Yii::$app->shop->offerCmsContentProperties as $cmsContentProperty) {
+            if ($offerProperties = $this->offerNameProperties()) {
+                foreach ($offerProperties as $cmsContentProperty) {
                     if ($value = $this->relatedPropertiesModel->getAttribute($cmsContentProperty->code)) {
                         if ($measure = $cmsContentProperty->cmsMeasure) {
                             $result[] = StringHelper::strtolower($this->relatedPropertiesModel->getAttributeAsText($cmsContentProperty->code).$measure->symbol);
@@ -563,6 +563,47 @@ class ShopCmsContentElement extends CmsContentElement
 
 
     /**
+     * @var \ArrayObject|null Описания полей, общие для карточек одного списка; живут столько же, сколько его модели
+     */
+    private $_cardProperties = null;
+
+    /**
+     * @see \skeeks\cms\shop\helpers\ProductCardRelations
+     */
+    public function shareCardProperties(\ArrayObject $shared)
+    {
+        $this->_cardProperties = $shared;
+    }
+
+    /**
+     * Ядро не помнит описания, если их больше двадцати, и читает их у каждого товара заново.
+     */
+    public function getRelatedProperties()
+    {
+        if ($this->_cardProperties === null) {
+            return parent::getRelatedProperties();
+        }
+        $key = (int)$this->cms_site_id.'-'.(int)$this->content_id.'-'.(int)$this->tree_id;
+        if (!isset($this->_cardProperties[$key])) {
+            $this->_cardProperties[$key] = parent::getRelatedProperties();
+        }
+
+        return $this->_cardProperties[$key];
+    }
+
+    private function offerNameProperties()
+    {
+        if ($this->_cardProperties === null) {
+            return \Yii::$app->shop->offerCmsContentProperties;
+        }
+        if (!isset($this->_cardProperties['offer'])) {
+            $this->_cardProperties['offer'] = \Yii::$app->shop->offerCmsContentProperties;
+        }
+
+        return $this->_cardProperties['offer'];
+    }
+
+    /**
      * @return string
      */
     public function getProductName()
@@ -582,8 +623,8 @@ class ShopCmsContentElement extends CmsContentElement
                 }
             }
 
-            if (\Yii::$app->shop->offerCmsContentProperties) {
-                foreach (\Yii::$app->shop->offerCmsContentProperties as $cmsContentProperty) {
+            if ($offerProperties = $this->offerNameProperties()) {
+                foreach ($offerProperties as $cmsContentProperty) {
                     if ($value = $this->relatedPropertiesModel->getAttribute($cmsContentProperty->code)) {
                         if ($measure = $cmsContentProperty->cmsMeasure) {
                             $result[] = StringHelper::strtolower($this->relatedPropertiesModel->getAttributeAsText($cmsContentProperty->code).$measure->symbol);
@@ -618,8 +659,8 @@ class ShopCmsContentElement extends CmsContentElement
             }
 
             $name = $this->shopProduct->shopProductWhithOffers->cmsContentElement->name;
-            if (\Yii::$app->shop->offerCmsContentProperties) {
-                foreach (\Yii::$app->shop->offerCmsContentProperties as $cmsContentProperty) {
+            if ($offerProperties = $this->offerNameProperties()) {
+                foreach ($offerProperties as $cmsContentProperty) {
                     if ($value = $this->relatedPropertiesModel->getAttribute($cmsContentProperty->code)) {
                         if ($measure = $cmsContentProperty->cmsMeasure) {
                             $result[] = StringHelper::strtolower($this->relatedPropertiesModel->getAttributeAsText($cmsContentProperty->code).$measure->symbol);

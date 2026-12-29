@@ -32,6 +32,8 @@ class ProductWidgetCache
             // не совпадает с записями прежних версий и сразу устаревает.
             $widget->runCacheDuration = 1;
             $widget->cache_duration = 1;
+
+            ProductWidgetTop::narrow($widget);
         }
     }
 }

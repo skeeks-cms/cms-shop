@@ -1632,31 +1632,8 @@ class ShopOrder extends ActiveRecord
             $offerElement = null;
             if ($sp->isOffersProduct) {
 
-                /*ShopProductPrice::find()
-                    ->andWhere(['type_price_id' => $ids]);*/
-
-                $query = $sp->getTradeOffers()->active();
-                //$query->joinWith('shopProduct as shopProduct');
-                $query->leftJoin(['prices' => 'shop_product_price'], [
-                    'prices.product_id'    => new Expression('shopProduct.id'),
-                    'prices.type_price_id' => $ids,
-                ]);
-
-                \Yii::$app->shop->filterByQuantityQuery($query);
-
-                $query->leftJoin(['currency' => 'money_currency'], ['currency.code' => new Expression('prices.currency_code')]);
-                $query->select([
-                    'cms_content_element.*',
-                    'realPrice' => '( currency.course * prices.price )',
-                ])
-                    ->orderBy(['realPrice' => SORT_ASC])
-                    ->andWhere(['>', 'prices.price', 0])
-                    ->limit(1);
-                /*if (YII_ENV_DEV) {
-                    print_r($query->createCommand()->rawSql);
-                }*/
-
-                $offerElement = $query->one();
+                // Список мог загрузить предложения заранее; для других условий покупателя запрос прежний.
+                $offerElement = \skeeks\cms\shop\helpers\CheapestOffers::find($sp, $ids);
 
                 if ($offerElement) {
                     return $this->getProductPriceHelper($offerElement);
