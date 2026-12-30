@@ -82,6 +82,8 @@ final class ProductSource implements SourceInterface, CountedSource, CheckedPara
         $price = 'Цена для этого посетителя — item.price, цена до скидки — item.old_price';
         $percent = 'Скидка — item.discount, готовая строка вида -10%';
         $button = 'Готовая кнопка — {% cart_button item %}';
+        // Без этого автор идёт выяснять остатки каждого варианта: почему поле пустое, по карточке не понять.
+        $onlyStock = (int)\Yii::$app->skeeks->site->shopSite->is_show_product_only_quantity === 1 ? '. Сейчас магазин показывает только товары в наличии, закончившихся в блоке нет' : '';
 
         return Type::object('product', fn () => [
             'id' => Type::int()->about('Номер', '90'),
@@ -92,9 +94,9 @@ final class ProductSource implements SourceInterface, CountedSource, CheckedPara
             'discount' => Type::string()->about('Скидка', '-13%')->hints(['' => self::COUNTED]),
             'price_from' => Type::bool()->about('Цена — самого дешёвого варианта. Слово «от» в price уже есть'),
             'unit' => Type::string()->about('Единица, за которую цена', 'шт'),
-            'availability' => Type::string()->about('Наличие словами; пусто — магазин его не ведёт или оно зависит от варианта', 'В наличии'),
+            'availability' => Type::string()->about('Наличие словами; пусто — магазин его не ведёт или у товара варианты (размеры, цвета): остаток у каждого свой, его показывает страница товара'.$onlyStock, 'В наличии'),
             'availability_code' => Type::string()->about('Наличие кодом: in_stock, on_order, out_of_stock', 'in_stock'),
-            'action' => Type::string()->about('Что делает кнопка: cart — можно положить в корзину, more — открыть страницу товара', 'cart'),
+            'action' => Type::string()->about('Что делает кнопка: cart — можно положить в корзину, more — открыть страницу товара; у товара с вариантами всегда more, их выбирают там', 'cart'),
             'action_text' => Type::string()->about('Подпись кнопки', 'В корзину'),
             'labels' => Type::list(Type::object('label', ['text' => Type::string()->about('Подпись', 'Хит'), 'code' => Type::string()->about('Код, для класса CSS', 'hit'), 'color' => Type::string()->about('Цвет из настроек метки', '#ff0000')]))->about('Метки: хит, новинка'),
             'image' => Type::image()->about('Главное фото'),
