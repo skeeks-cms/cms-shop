@@ -300,7 +300,8 @@ abstract class ReferencePropertyType extends PropertyType
 
         return $field ? $field->widget(AjaxSelect::class, [
             'multiple' => $this->isMultiple,
-            'maintainOrder' => $this->isMultiple,
+            // Выбранное заново встаёт в конец списка: форма отправляет значения в том порядке, в каком стоят пункты.
+            'pluginEvents' => $this->isMultiple ? ['select2:select' => 'function (e) { var id = String(e.params.data.id), list = jQuery(this); list.append(list.children("option").filter(function () { return this.value === id; }).last()).trigger("change.select2"); }'] : [],
             'dataCallback' => fn ($word = '') => array_map(fn ($id, $text) => ['id' => $id, 'text' => $text], array_keys($found = $this->search((string)$word)), $found),
             'valueCallback' => fn ($value) => $this->ordered(self::numbers((array)$value)),
         ]) : '';
