@@ -46,6 +46,8 @@ final class ProductSource implements SourceInterface, CountedSource, CheckedPara
     /** @var array<string, array{0: PriceSet|null, 1: string|null, 2: ProductSignature|null}> набор цен и общая часть подписи: одни на страницу, просмотр «как гость» — отдельно */
     private $sets = [];
     private $isRefreshed = false;
+    /** @var array<int, string[]> */
+    private $tags = [];
 
     private const IMAGES = 20;
     /** Поля, которые отвечает сама карточка: ProductCard::getVisitorData(). */
@@ -228,7 +230,7 @@ final class ProductSource implements SourceInterface, CountedSource, CheckedPara
     {
         // Раз на страницу: остальные блоки берут настройки из той же памяти.
         $this->isRefreshed = $this->isRefreshed || ProductSignature::refreshSettings();
-        $tags = ContentRecords::tags($this->contentId($context), $context, '');
+        $tags = $this->tags($context);
         if ($tags === null) {
             return $context->live('доступ к записям выдаётся отдельно');
         }
@@ -238,6 +240,18 @@ final class ProductSource implements SourceInterface, CountedSource, CheckedPara
         }
 
         return new CacheRule([...$tags, DataTags::tree((int)$context->site->id), DataTags::files(), (new ShopBrand)->getTableCacheTag(), (new ShopCollection)->getTableCacheTag()], $set->key);
+    }
+
+    /** @return string[]|null метки данных; null — доступ к товарам выдаётся отдельно */
+    private function tags(SourceContext $context): ?array
+    {
+        $find = fn () => ContentRecords::tags($this->contentId($context), $context, '');
+        if ($context->uses('props') || $context->uses('section')) {
+            return $find();
+        }
+
+        // Без свойств метки у всех блоков одни. Ради них незачем читать описания всех видов содержимого сайта.
+        return $this->tags[(int)$context->site->id] ??= $context->cache->remember(['shop-tags', (int)$context->site->id], [DataTags::schema()], $find);
     }
 
     public function prepare(array $params, SourceContext $context): void

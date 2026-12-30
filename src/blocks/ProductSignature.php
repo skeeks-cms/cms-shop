@@ -65,13 +65,14 @@ final class ProductSignature
     public static function refreshSettings(): bool
     {
         $row = false;
-        foreach ([\Yii::$app->skeeks->site, \Yii::$app->cms->cmsSite] as $site) {
+        $sites = [\Yii::$app->skeeks->site, \Yii::$app->cms->cmsSite];
+        foreach ($sites[0] === $sites[1] ? [$sites[0]] : $sites as $site) {
             if (!$settings = $site->shopSite) {
                 continue;
             }
             $row = $row ?: (new Query)->from($settings::tableName())->where(['id' => $settings->id])->one($settings::getDb());
             foreach ($row ?: [] as $name => $value) {
-                if ($settings->hasAttribute($name) && (string)$settings->getOldAttribute($name) !== (string)$settings::getTableSchema()->getColumn($name)->phpTypecast($value)) {
+                if ($settings->hasAttribute($name) && (string)($old = $settings->getOldAttribute($name)) !== (string)$value && (string)$old !== (string)$settings::getTableSchema()->getColumn($name)->phpTypecast($value)) {
                     $settings->refresh();
                     \Yii::$app->cache && TagDependency::invalidate(\Yii::$app->cache, [$settings->getTableCacheTag()]);
                     break;
