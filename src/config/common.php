@@ -604,7 +604,7 @@ return [
         ],
     ],
 
-    // Блоки <sx-block type="product">, brand, collection, stats и число товаров у раздела. Без пакета skeeks/cms-site-blocks эти классы никто не загружает.
+    // Блоки <sx-block type="product">, brand, collection, stats, число товаров у раздела, корзина и отметки в своей шапке. Без пакета skeeks/cms-site-blocks эти классы никто не загружает.
     'params' => [
         'siteBlocks' => [
             'sources' => [
@@ -616,6 +616,7 @@ return [
             'fields' => [
                 'section' => ['shop' => \skeeks\cms\shop\blocks\SectionCounts::class],
             ],
+            'parts' => ['shop' => \skeeks\cms\shop\blocks\HeaderParts::class],
         ],
     ],
 ];

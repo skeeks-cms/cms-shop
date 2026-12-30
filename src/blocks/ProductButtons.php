@@ -16,8 +16,8 @@ use yii\web\View;
  */
 final class ProductButtons
 {
-    private const HEART = '<path d="M12 20.5 3.9 12.6a5 5 0 0 1 7.1-7.1l1 1 1-1a5 5 0 0 1 7.1 7.1z"/>';
-    private const SCALES = '<path d="M5 20V10M12 20V4M19 20v-7"/>';
+    public const HEART = '<path d="M12 20.5 3.9 12.6a5 5 0 0 1 7.1-7.1l1 1 1-1a5 5 0 0 1 7.1 7.1z"/>';
+    public const SCALES = '<path d="M5 20V10M12 20V4M19 20v-7"/>';
 
     /**
      * @param array                 $item id, name, url, action, action_text
