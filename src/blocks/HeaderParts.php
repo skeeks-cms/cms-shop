@@ -8,6 +8,8 @@ use skeeks\cms\shop\widgets\ShopGlobalWidget;
 use skeeks\siteblocks\page\PartSource;
 use skeeks\siteblocks\source\SourceContext;
 use skeeks\siteblocks\template\liquid\element\PartTag;
+use yii\db\Expression;
+use yii\db\Query;
 use yii\helpers\Html;
 use yii\helpers\Url;
 use yii\web\View;
@@ -107,7 +109,7 @@ final class HeaderParts implements PartSource
             return [0, ''];
         }
         if ($name !== 'cart') {
-            return [(int)($name === 'favorites' ? $user->getShopFavoriteProducts() : $user->getCmsCompareElements())->count(), ''];
+            return [self::marks($user)[$name], ''];
         }
         // Заказ-черновик shopOrder завёл бы сам.
         $order = $user->shop_order_id ? $user->shopOrder : null;
@@ -119,6 +121,21 @@ final class HeaderParts implements PartSource
 
         // Полметра ткани — тоже товар: ноль рядом с непустой корзиной неверен.
         return [$quantity > 0 ? max(1, (int)$quantity) : 0, $money && (float)$money->amount > 0 ? html_entity_decode(strip_tags((string)$money), ENT_QUOTES | ENT_HTML5, 'UTF-8') : ''];
+    }
+
+    /** Избранное и сравнение в шапке стоят рядом: оба числа — одним запросом. @return array{favorites: int, compare: int} */
+    private static function marks($user): array
+    {
+        $view = \Yii::$app->get('view', false);
+        $key = self::class.':marks:'.$user->id;
+        if ($view instanceof View && isset($view->params[$key])) {
+            return $view->params[$key];
+        }
+        $row = (new Query)->select(['favorites' => $user->getShopFavoriteProducts()->select(new Expression('COUNT(*)')), 'compare' => $user->getCmsCompareElements()->select(new Expression('COUNT(*)'))])->one(\Yii::$app->db);
+        $marks = array_map('intval', $row);
+        $view instanceof View and $view->params[$key] = $marks;
+
+        return $marks;
     }
 
     private static function register(View $view): void

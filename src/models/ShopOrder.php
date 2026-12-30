@@ -1487,14 +1487,16 @@ class ShopOrder extends ActiveRecord
         $result['items'] = $orderItems;
 
         $userData = [];
-        if ($this->cmsUser) {
+        // Пустую связь Yii спрашивает у базы тоже, а эти данные уходят на каждую страницу магазина.
+        if ($this->cms_user_id && $this->cmsUser) {
             $userData = $this->cmsUser->toArray([], (new CmsUser())->extraFields());
         }
         $result['cmsUser'] = $userData;
 
-        if ($this->shopDelivery && $this->shopDelivery->freeOrderPriceFrom) {
+        $delivery = $this->shop_delivery_id ? $this->shopDelivery : null;
+        if ($delivery && $delivery->freeOrderPriceFrom) {
 
-            $m = new \skeeks\cms\money\Money((string)$this->shopDelivery->freeOrderPriceFrom, $this->currency_code);
+            $m = new \skeeks\cms\money\Money((string)$delivery->freeOrderPriceFrom, $this->currency_code);
             $needMoney = $m->sub($this->moneyItems);
 
             $result['freeDelivery'] = [
@@ -1507,7 +1509,7 @@ class ShopOrder extends ActiveRecord
 
         } else {
             
-            if (\Yii::$app->skeeks->site->shopSite && \Yii::$app->skeeks->site->shopSite->order_free_shipping_from_price && (float)$this->shopDelivery->money->amount > 0) {
+            if (\Yii::$app->skeeks->site->shopSite && \Yii::$app->skeeks->site->shopSite->order_free_shipping_from_price && $delivery && (float)$delivery->money->amount > 0) {
 
                 $m = new \skeeks\cms\money\Money((string)\Yii::$app->skeeks->site->shopSite->order_free_shipping_from_price, $this->currency_code);
                 $needMoney = $m->sub($this->moneyItems);
@@ -1555,10 +1557,9 @@ class ShopOrder extends ActiveRecord
             }
         }
 
-        $paysystems = ShopPaySystem::find()->cmsSite()->active()->sort()->all();
         $paysystemsData = [];
         if ($deliveries) {
-            foreach ($paysystems as $paysystem) {
+            foreach (ShopPaySystem::find()->cmsSite()->active()->sort()->all() as $paysystem) {
                 $paysystemsData[] = [
                     'id'   => $paysystem->id, //todo:сделать проверки доступна или нет
                     'name' => $paysystem->name, //todo:сделать проверки доступна или нет

@@ -36,12 +36,16 @@ final class PriceSet
 
                 return null;
             }
+            // Связь пустой корзины не спрашивают: ни купонов, ни сотрудника у неё нет, а запросов ради этого было бы два.
+            if (!$order->shopOrder2discountCoupons) {
+                $order->populateRelation('shopDiscountCoupons', []);
+            }
             if ($order->shopDiscountCoupons) {
                 $why = 'у посетителя введён купон';
 
                 return null;
             }
-            $user = $order->cmsUser;
+            $user = $order->cms_user_id ? $order->cmsUser : null;
         }
         $discounts = ProductPriceHelper::getUserShopDiscounts($user ? $user->id : null);
         $settings = \Yii::$app->skeeks->site->shopSite;

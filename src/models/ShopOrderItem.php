@@ -494,12 +494,27 @@ class ShopOrderItem extends ActiveRecord
         ];
     }
 
+    /** @var array[] */
+    private $_moneyData = [];
+
+    /**
+     * Сумма для скрипта корзины. У позиции без скидки большинство сумм одинаковы, а оформление каждой стоит дорого, и на каждой странице их по шесть на позицию.
+     *
+     * @return array
+     */
+    private function moneyData(\skeeks\cms\money\Money $money)
+    {
+        $key = $money->amount.'|'.$money->currency->code.'|'.\Yii::$app->language;
+
+        return $this->_moneyData[$key] ?? $this->_moneyData[$key] = $money->jsonSerialize();
+    }
+
     /**
      * @return array
      */
     public function getItemMoney()
     {
-        return $this->money->jsonSerialize();
+        return $this->moneyData($this->money);
     }
 
     /**
@@ -507,7 +522,7 @@ class ShopOrderItem extends ActiveRecord
      */
     public function getItemMoneyWithDiscount()
     {
-        return $this->moneyWithDiscount->jsonSerialize();
+        return $this->moneyData($this->moneyWithDiscount);
     }
 
     /**
@@ -515,7 +530,7 @@ class ShopOrderItem extends ActiveRecord
      */
     public function getItemTotalMoneyWithDiscount()
     {
-        return $this->totalMoneyWithDiscount->jsonSerialize();
+        return $this->moneyData($this->totalMoneyWithDiscount);
     }
 
     /**
@@ -531,7 +546,7 @@ class ShopOrderItem extends ActiveRecord
      */
     public function getItemTotalMoney()
     {
-        return $this->totalMoney->jsonSerialize();
+        return $this->moneyData($this->totalMoney);
     }
 
     /**
@@ -546,14 +561,14 @@ class ShopOrderItem extends ActiveRecord
      */
     public function getItemDiscountMoney()
     {
-        return $this->moneyDiscount->jsonSerialize();
+        return $this->moneyData($this->moneyDiscount);
     }
     /**
      * @return array
      */
     public function getItemTotalDiscountMoney()
     {
-        return $this->totalMoneyDiscount->jsonSerialize();
+        return $this->moneyData($this->totalMoneyDiscount);
     }
 
     /**
