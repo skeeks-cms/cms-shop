@@ -21,7 +21,7 @@ use yii\helpers\Json;
  * обмен, прямой запрос, консоль — видна сразу.
  *
  * Настройки, типы цен, скидки и курс берутся из памяти запроса, той же, что прочтёт расчёт. Строки товаров, цен и остатков — из базы:
- * расчёт прочтёт их позже подписи, значит не старше.
+ * при сборке подпись и расчёт читают их на одном снимке.
  */
 final class ProductSignature
 {
@@ -110,10 +110,12 @@ final class ProductSignature
         $products = array_values(array_unique(array_map('intval', array_merge($all, array_column($rows, 'id')))));
         $chain = $this->chain($rows, $shown);
         $db = ShopProduct::getDb();
-        $prices = $db->createCommand('SELECT product_id, type_price_id, price, currency_code FROM '.ShopProductPrice::tableName().' WHERE product_id IN ('.implode(',', $products).') ORDER BY product_id, id')->queryAll(\PDO::FETCH_NUM);
+        $prices = $db->createCommand('SELECT product_id, type_price_id, price, currency_code, c.course FROM '.ShopProductPrice::tableName().' p LEFT JOIN '.MoneyCurrency::tableName()
+            .' c ON c.code = currency_code WHERE product_id IN ('.implode(',', $products).') ORDER BY product_id, p.id')->queryAll(\PDO::FETCH_NUM);
         $stock = $db->createCommand('SELECT shop_product_id, shop_store_id, quantity FROM '.ShopStoreProduct::tableName().' WHERE shop_product_id IN ('.implode(',', $products).') ORDER BY shop_product_id, id')->queryAll(\PDO::FETCH_NUM);
         $codes = $this->codes + array_fill_keys(array_column($prices, 3), true);
         ksort($codes);
+        // Курс — дважды: дешёвый вариант выбирает запрос, а сумму переводит память. Они могли прочесть его в разное время.
         $parts = [$this->common, $ids, $rows, $chain, $prices, $stock, array_map(fn ($code) => MoneyCurrency::getByCode((string)$code)?->course, array_keys($codes))];
         $elements = array_merge($products, array_column($chain, 'id'));
         if ($this->isTrees) {

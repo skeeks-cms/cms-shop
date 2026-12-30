@@ -240,6 +240,13 @@ final class ProductSource implements SourceInterface, CountedSource, CheckedPara
         return new CacheRule([...$tags, DataTags::tree((int)$context->site->id), DataTags::files(), (new ShopBrand)->getTableCacheTag(), (new ShopCollection)->getTableCacheTag()], $set->key);
     }
 
+    public function prepare(array $params, SourceContext $context): void
+    {
+        // У вошедшего без корзины расчёт заведёт её сам: пусть это случится до снимка базы.
+        \Yii::$app->shop->shopUser->shopOrder;
+        $this->sets = [];
+    }
+
     public function visible(array $ids, array $params, SourceContext $context): array
     {
         // Названные номерами — перечень короткий: он собирается целиком, и вернувшийся в продажу товар виден сразу.
