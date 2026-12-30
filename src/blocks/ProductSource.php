@@ -245,6 +245,8 @@ final class ProductSource implements SourceInterface, CountedSource, CheckedPara
         // У вошедшего без корзины расчёт заведёт её сам: пусть это случится до снимка базы.
         \Yii::$app->shop->shopUser->shopOrder;
         $this->sets = [];
+        // Описания полей и значения списков ядро помнит до конца запроса: на снимке их читают заново, иначе метка могла бы разойтись с подписью.
+        ShopCmsContentElement::$_relatedProperties = [];
     }
 
     public function visible(array $ids, array $params, SourceContext $context): array
