@@ -60,7 +60,7 @@ final class ProductSource implements SourceInterface, CountedSource, CheckedPara
 
     public function title(): string
     {
-        return 'Товары магазина: цена, скидка, наличие и кнопка — те же, что в каталоге';
+        return 'Товары магазина: цена, скидка, наличие и кнопка — те же, что в каталоге. Выгружать товары и цены для этого не нужно: блок с данными сайта показывает cms_view_preview';
     }
 
     public function params(): array
@@ -88,7 +88,7 @@ final class ProductSource implements SourceInterface, CountedSource, CheckedPara
             'name' => Type::string()->about('Название', 'Кресло «Осло»'),
             'url' => Type::url()->about('Адрес страницы товара', '/catalog/90-kreslo-oslo'),
             'price' => Type::string()->about('Цена для этого посетителя, со знаком валюты и «от»; пусто — цены нет или она скрыта', 'от 12 900 ₽')->hints(['' => self::COUNTED]),
-            'old_price' => Type::string()->about('Цена до скидки; пусто — скидки нет', '14 900 ₽')->hints(['' => self::COUNTED]),
+            'old_price' => Type::string()->about('Цена до скидки; пусто — скидки нет. Только товары со скидкой — образец products-sale', '14 900 ₽')->hints(['' => self::COUNTED]),
             'discount' => Type::string()->about('Скидка', '-13%')->hints(['' => self::COUNTED]),
             'price_from' => Type::bool()->about('Цена — самого дешёвого варианта. Слово «от» в price уже есть'),
             'unit' => Type::string()->about('Единица, за которую цена', 'шт'),
