@@ -6,6 +6,7 @@ use skeeks\cms\shop\helpers\ProductCounts;
 use skeeks\cms\shop\models\ShopBrand;
 use skeeks\cms\shop\models\ShopCollection;
 use skeeks\cms\shop\models\ShopCollectionSticker;
+use skeeks\siteblocks\source\ContentRecords;
 use skeeks\siteblocks\source\Files;
 use skeeks\siteblocks\source\Param;
 use skeeks\siteblocks\source\SourceContext;
@@ -108,24 +109,25 @@ final class CollectionSource extends ReferenceSource
                 ->where(['l.shop_collection_id' => $ids])->orderBy(['l.id' => SORT_ASC])->all(\Yii::$app->db) : []];
     }
 
-    protected function rows(array $ids, SourceContext $context): array
+    public function rows(array $ids, SourceContext $context, string $path = ''): array
     {
+        $uses = fn (string $field) => $context->uses(ContentRecords::join($path, $field));
         $models = ShopCollection::find()->andWhere(['id' => $ids])->indexBy('id')->all();
-        $more = $context->uses('images') && $models ? Files::linked('{{%shop_collection2image}}', 'shop_collection_id', $ids, self::IMAGES, $context) : [];
-        $files = Files::load([...($context->uses('image') || $context->uses('images') ? array_map(fn ($model) => $model->cms_image_id, array_values($models)) : []), ...array_merge(...array_values($more))]);
-        $labels = $context->uses('labels') && $models ? $this->labels($ids) : [];
-        $brands = $context->uses('brand') ? $this->brands(array_map(fn ($model) => (int)$model->shop_brand_id, $models), $context) : [];
-        $products = $this->counts($context)->collections();
+        $more = $uses('images') && $models ? Files::linked('{{%shop_collection2image}}', 'shop_collection_id', $ids, self::IMAGES, $context) : [];
+        $files = Files::load([...($uses('image') || $uses('images') ? array_map(fn ($model) => $model->cms_image_id, array_values($models)) : []), ...array_merge(...array_values($more))]);
+        $labels = $uses('labels') && $models ? $this->labels($ids) : [];
+        $brands = $uses('brand') ? $this->brands(array_map(fn ($model) => (int)$model->shop_brand_id, $models), $context, $path) : [];
+        $products = $path === '' || $uses('products_count') ? $this->counts($context)->collections() : [];
 
-        return array_map(function ($model) use ($context, $files, $more, $labels, $brands, $products) {
+        return array_map(function ($model) use ($context, $uses, $files, $more, $labels, $brands, $products) {
             $id = (int)$model->id;
             $image = fn ($file) => $context->image($files[(int)$file] ?? null, (string)$model->name, (string)$model->code);
 
             return [
                 'id' => $id, 'code' => $model->code, 'name' => (string)$model->name, 'url' => (string)$model->getUrl(),
-                'image' => $context->uses('image') ? $image($model->cms_image_id) : null,
-                'images' => $context->uses('images') ? array_slice(array_values(array_filter(array_map($image, array_unique([(int)$model->cms_image_id, ...($more[$id] ?? [])])))), 0, self::IMAGES) : [],
-                'intro' => $context->uses('intro') ? $context->html($model->description_short) : null,
+                'image' => $uses('image') ? $image($model->cms_image_id) : null,
+                'images' => $uses('images') ? array_slice(array_values(array_filter(array_map($image, array_unique([(int)$model->cms_image_id, ...($more[$id] ?? [])])))), 0, self::IMAGES) : [],
+                'intro' => $uses('intro') ? $context->html($model->description_short) : null,
                 'labels' => $labels[$id] ?? [],
                 'brand' => $brands[(int)$model->shop_brand_id] ?? null,
                 'products_count' => $products[$id] ?? 0,
@@ -146,13 +148,19 @@ final class CollectionSource extends ReferenceSource
         return $result;
     }
 
-    /** Действующие бренды, у которых на этом сайте есть показанные товары: чужих нет и по связи. @return array<int, array> */
-    private function brands(array $ids, SourceContext $context): array
+    /**
+     * Действующие бренды, у которых на этом сайте есть показанные товары: чужих нет и по связи. Коллекцию, которую автор сам поставил в поле, это правило
+     * не касается, и её бренд тоже.
+     *
+     * @return array<int, array>
+     */
+    private function brands(array $ids, SourceContext $context, string $path): array
     {
-        $ids = array_values(array_intersect(array_unique($ids), array_keys($this->counts($context)->brands())));
+        $ids = array_values(array_unique(array_filter($ids)));
+        $ids = $path === '' ? array_values(array_intersect($ids, array_keys($this->counts($context)->brands()))) : $ids;
         $models = $ids ? ShopBrand::find()->andWhere(['id' => $ids, 'is_active' => 1])->indexBy('id')->all() : [];
-        $countries = $context->uses('brand.country') ? self::countries(array_map(fn ($model) => $model->country_alpha2, $models)) : [];
-        $links = self::links($models, 'brand', 'logo_image_id', $context, true);
+        $countries = $context->uses(ContentRecords::join($path, 'brand.country')) ? self::countries(array_map(fn ($model) => $model->country_alpha2, $models)) : [];
+        $links = self::links($models, ContentRecords::join($path, 'brand'), 'logo_image_id', $context, true);
         foreach ($links as $id => $link) {
             $links[$id]['country'] = $countries[$models[$id]->country_alpha2] ?? null;
         }

@@ -60,8 +60,17 @@ abstract class ReferenceSource implements SourceInterface, CountedSource, Checke
     /** Всё, что шаблон выводит об этих записях, кроме чисел и просмотров. */
     abstract protected function content(array $ids, SourceContext $context): array;
 
-    /** @return array<int, array> номер => поля, в порядке $ids */
-    abstract protected function rows(array $ids, SourceContext $context): array;
+    /**
+     * @param string $path где запись стоит в шаблоне: '' — сама запись блока, props.brands[] — запись из дополнительного поля
+     * @return array<int, array> номер => поля, в порядке $ids
+     */
+    abstract public function rows(array $ids, SourceContext $context, string $path = ''): array;
+
+    /** Поля одной записи. @return array<string, Type> */
+    public function fields(SourceContext $context): array
+    {
+        return $this->type(null, $context)->fields();
+    }
 
     /** Слова о записях для сообщений: [код ошибок, «Брендов», «Эти бренды»]. @return string[] */
     abstract protected function words(): array;
@@ -208,7 +217,7 @@ abstract class ReferenceSource implements SourceInterface, CountedSource, Checke
         return $this->directory[implode($sums)] ??= implode('-', (array)(new Query)->select(new Expression(implode(', ', $sums)))->from($this->model()::tableName())->where(['is_active' => 1])->createCommand(\Yii::$app->db)->queryOne(\PDO::FETCH_NUM));
     }
 
-    protected function counts(SourceContext $context): ProductCounts
+    public function counts(SourceContext $context): ProductCounts
     {
         return $this->counts[md5(serialize([(int)$context->site->id, ShownProducts::key($context)]))] ??= ShownProducts::counts($context);
     }

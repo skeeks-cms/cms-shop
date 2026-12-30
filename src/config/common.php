@@ -9,6 +9,11 @@ return [
 
     'bootstrap'  => ['shop'],
     'components' => [
+        // Дополнительные поля «Бренд» и «Коллекция» у записей, товаров и разделов.
+        'cms' => ['relatedHandlers' => [
+            \skeeks\cms\shop\properties\BrandPropertyType::class => ['class' => \skeeks\cms\shop\properties\BrandPropertyType::class],
+            \skeeks\cms\shop\properties\CollectionPropertyType::class => ['class' => \skeeks\cms\shop\properties\CollectionPropertyType::class],
+        ]],
         'gpd' => ['class' => \skeeks\cms\shop\components\GpdComponent::class],
         'gpdReceiver' => ['class' => \skeeks\cms\shop\gpd\ReceiverComponent::class],
         'jobQueueFactory' => ['queues' => ['gpd-receive' => [], 'gpd-apply' => [], 'gpd-offers' => []]],
@@ -615,6 +620,10 @@ return [
             ],
             'fields' => [
                 'section' => ['shop' => \skeeks\cms\shop\blocks\SectionCounts::class],
+            ],
+            'links' => [
+                \skeeks\cms\shop\properties\BrandPropertyType::class => \skeeks\cms\shop\blocks\BrandLinks::class,
+                \skeeks\cms\shop\properties\CollectionPropertyType::class => \skeeks\cms\shop\blocks\CollectionLinks::class,
             ],
             'parts' => ['shop' => \skeeks\cms\shop\blocks\HeaderParts::class],
         ],

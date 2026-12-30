@@ -6,6 +6,7 @@ use skeeks\cms\shop\helpers\ProductCounts;
 use skeeks\cms\shop\models\ShopBrand;
 use skeeks\cms\shop\models\ShopCollection;
 use skeeks\siteblocks\BlockError;
+use skeeks\siteblocks\source\ContentRecords;
 use skeeks\siteblocks\source\Files;
 use skeeks\siteblocks\source\Param;
 use skeeks\siteblocks\source\SourceContext;
@@ -98,18 +99,19 @@ final class BrandSource extends ReferenceSource
         return [$rows, $context->uses('country') ? self::countries(array_column($rows, 'country_alpha2')) : []];
     }
 
-    protected function rows(array $ids, SourceContext $context): array
+    public function rows(array $ids, SourceContext $context, string $path = ''): array
     {
+        $uses = fn (string $field) => $context->uses(ContentRecords::join($path, $field));
         $models = ShopBrand::find()->andWhere(['id' => $ids])->indexBy('id')->all();
-        $files = $context->uses('logo') ? Files::load(array_map(fn ($model) => $model->logo_image_id, $models)) : [];
-        $countries = $context->uses('country') ? self::countries(array_map(fn ($model) => $model->country_alpha2, $models)) : [];
-        $products = $this->counts($context)->brands();
-        $collections = $context->uses('collections_count') && $models ? $this->collections($ids, $context) : [];
+        $files = $uses('logo') ? Files::load(array_map(fn ($model) => $model->logo_image_id, $models)) : [];
+        $countries = $uses('country') ? self::countries(array_map(fn ($model) => $model->country_alpha2, $models)) : [];
+        $products = $path === '' || $uses('products_count') ? $this->counts($context)->brands() : [];
+        $collections = $uses('collections_count') && $models ? $this->collections($ids, $context) : [];
 
         return array_map(fn ($model) => [
             'id' => (int)$model->id, 'code' => $model->code, 'name' => (string)$model->name, 'url' => (string)$model->getUrl(),
             'logo' => $context->image($files[(int)$model->logo_image_id] ?? null, (string)$model->name, (string)$model->code, true),
-            'intro' => $context->uses('intro') ? $context->html($model->description_short) : null,
+            'intro' => $uses('intro') ? $context->html($model->description_short) : null,
             'country' => $countries[$model->country_alpha2] ?? null,
             'site_url' => $model->website_url,
             'products_count' => $products[(int)$model->id] ?? 0,
