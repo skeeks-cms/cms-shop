@@ -16,7 +16,6 @@ use skeeks\siteblocks\source\CheckedParams;
 use skeeks\siteblocks\source\ContentRecords;
 use skeeks\siteblocks\source\CountedSource;
 use skeeks\siteblocks\source\ElementSource;
-use skeeks\siteblocks\source\Files;
 use skeeks\siteblocks\source\ItemList;
 use skeeks\siteblocks\source\ListTrait;
 use skeeks\siteblocks\source\Param;
@@ -77,7 +76,7 @@ final class ProductSource implements SourceInterface, CountedSource, CheckedPara
 
     public function type(?array $params, SourceContext $context): Type
     {
-        $contentId = $this->contentId($context);
+        $contentId = ShownProducts::contentId($context);
         $code = 'Наличие — item.availability (текст) и item.availability_code: in_stock, on_order, out_of_stock. Количество не выводится';
         $price = 'Цена для этого посетителя — item.price, цена до скидки — item.old_price';
         $percent = 'Скидка — item.discount, готовая строка вида -10%';
@@ -101,8 +100,8 @@ final class ProductSource implements SourceInterface, CountedSource, CheckedPara
             'labels' => Type::list(Type::object('label', ['text' => Type::string()->about('Подпись', 'Хит'), 'code' => Type::string()->about('Код, для класса CSS', 'hit'), 'color' => Type::string()->about('Цвет из настроек метки', '#ff0000')]))->about('Метки: хит, новинка'),
             'image' => Type::image()->about('Главное фото'),
             'images' => Type::list(Type::image())->about('Все фото, главное — первым'),
-            'brand' => Type::link('brand', self::linkFields('Логотип'))->about('Бренд'),
-            'collection' => Type::link('collection', self::linkFields('Фото'))->about('Коллекция; если их несколько — первая по порядку'),
+            'brand' => Type::link('brand', ReferenceSource::linkFields('Логотип'))->about('Бренд'),
+            'collection' => Type::link('collection', ReferenceSource::linkFields('Фото'))->about('Коллекция; если их несколько — первая по порядку'),
             'props' => Properties::content((int)$context->site->id, $contentId, $context)->type($context),
         ])->about('Товар')->hints(array_fill_keys(['sale_price', 'new_price', 'min_price', 'base_price', 'price_old', 'oldprice', 'money', 'currency'], $price)
             + array_fill_keys(['percent', 'discount_percent', 'sale', 'has_discount'], $percent)
@@ -111,12 +110,6 @@ final class ProductSource implements SourceInterface, CountedSource, CheckedPara
             + array_fill_keys(['photo', 'picture', 'img'], 'Фото — item.image, все — item.images')
             + array_fill_keys(['stickers', 'badges', 'tags'], 'Метки — item.labels')
             + ['title' => 'Название — item.name', 'link' => 'Адрес — item.url']);
-    }
-
-    /** @return array<string, Type> */
-    private static function linkFields(string $image): array
-    {
-        return ['id' => Type::int()->about('Номер'), 'code' => Type::string()->about('Код'), 'name' => Type::string()->about('Название'), 'url' => Type::url()->about('Адрес страницы'), 'image' => Type::image()->about($image)];
     }
 
     public function check(array $params, SourceContext $context): array
@@ -128,7 +121,7 @@ final class ProductSource implements SourceInterface, CountedSource, CheckedPara
             return [];
         }
         $known = (new Query)->select('e.id')->from(['e' => ShopCmsContentElement::tableName()])->innerJoin(['p' => ShopProduct::tableName()], 'p.id = e.id')
-            ->andWhere(['e.id' => $params['ids'], 'e.cms_site_id' => $context->site->id, 'e.content_id' => $this->contentId($context)])->column(\Yii::$app->db);
+            ->andWhere(['e.id' => $params['ids'], 'e.cms_site_id' => $context->site->id, 'e.content_id' => ShownProducts::contentId($context)])->column(\Yii::$app->db);
         if ($unknown = array_diff($params['ids'], $known)) {
             throw new BlockError('product.unknown', 'Товаров с такими номерами на этом сайте нет: '.implode(', ', $unknown));
         }
@@ -207,7 +200,7 @@ final class ProductSource implements SourceInterface, CountedSource, CheckedPara
         $brands = in_array('brand', $uses, true) ? $this->brands($models, $context) : [];
         $collections = in_array('collection', $uses, true) ? $this->collections($models, $context) : [];
         // Свойства — у того, чьи название, фото и метки показывает карточка.
-        $props = in_array('props', $uses, true) ? Properties::content((int)$context->site->id, $this->contentId($context), $context)
+        $props = in_array('props', $uses, true) ? Properties::content((int)$context->site->id, ShownProducts::contentId($context), $context)
             ->values(array_values(array_unique(array_map(fn ($card) => (int)$card->infoModel->id, $cards))), $context) : [];
 
         $rows = [];
@@ -247,7 +240,7 @@ final class ProductSource implements SourceInterface, CountedSource, CheckedPara
     /** @return string[]|null метки данных; null — доступ к товарам выдаётся отдельно */
     private function tags(SourceContext $context): ?array
     {
-        $find = fn () => ContentRecords::tags($this->contentId($context), $context, '');
+        $find = fn () => ContentRecords::tags(ShownProducts::contentId($context), $context, '');
         if ($context->uses('props') || $context->uses('section')) {
             return $find();
         }
@@ -297,37 +290,27 @@ final class ProductSource implements SourceInterface, CountedSource, CheckedPara
     {
         $scopes = isset($params['section']) ? [['tree', (int)Sections::find($params['section'], (int)$context->site->id)->id]] : [];
 
-        return [...$scopes, ['content', $this->contentId($context)]];
-    }
-
-    /** Вид содержимого, в котором лежат товары: он у магазина один. */
-    private function contentId(SourceContext $context): int
-    {
-        $id = $context->cache->remember(['shop-content'], [DataTags::schema()], fn () => (int)(\Yii::$app->shop->contentProducts->id ?? 0));
-
-        return $id && \Yii::$app->skeeks->site->shopSite ? $id : throw new BlockError('product.shop', 'На этом сайте нет магазина');
+        return [...$scopes, ['content', ShownProducts::contentId($context)]];
     }
 
     private function select(array $params, SourceContext $context): ActiveQuery
     {
-        $contentId = $this->contentId($context);
+        $contentId = ShownProducts::contentId($context);
         $table = ShopCmsContentElement::tableName();
-        $query = ContentRecords::visible(ShopCmsContentElement::find(), $context, $contentId);
+        $query = ShownProducts::query($context);
         if (isset($params['section'])) {
             $this->inSection($query, $table, Sections::find($params['section'], (int)$context->site->id), $params['subsections'] ?? true);
         }
         if (isset($params['collection'])) {
-            $collection = self::find(ShopCollection::class, $params['collection'], 'Коллекции', 'коллекций', 'collection');
+            $collection = ShownProducts::find(ShopCollection::class, $params['collection'], 'Коллекции', 'коллекций', 'collection');
             $query->andWhere(["$table.id" => (new Query)->select('shop_product_id')->from('{{%shop_product2collection}}')->andWhere(['shop_collection_id' => $collection])]);
         }
         if (isset($params['has'])) {
             $query->andWhere(['or', ['and', ["$table.main_cce_id" => null], ['>', "$table.image_id", 0]], ['exists', self::mainImage($table)]]);
         }
         $this->filterList($query, array_diff_key($params, ['has' => 1]), $table, Properties::content((int)$context->site->id, $contentId, $context), $context, $context->page->element?->id);
-        // Что магазин вообще показывает: не варианты, с ценой, в наличии — по его настройкам и его же правилами.
-        \Yii::$app->shop->filterBaseContentElementQuery($query)->filterByQuantityQuery($query);
         if (isset($params['brand'])) {
-            $query->andWhere(['shopProduct.brand_id' => self::find(ShopBrand::class, $params['brand'], 'Бренда', 'брендов', 'brand')]);
+            $query->andWhere(['shopProduct.brand_id' => ShownProducts::find(ShopBrand::class, $params['brand'], 'Бренда', 'брендов', 'brand')]);
         }
         $this->sortList($query, $params, $table, [
             'own' => ["$table.priority" => SORT_ASC, "$table.show_counter" => SORT_DESC, "$table.id" => SORT_DESC],
@@ -336,8 +319,7 @@ final class ProductSource implements SourceInterface, CountedSource, CheckedPara
             'name' => ["$table.name" => SORT_ASC, "$table.id" => SORT_ASC],
         ]);
 
-        // Соединения с ценами и складами размножают строки.
-        return $query->groupBy(["$table.id"]);
+        return $query;
     }
 
     /** Привязанный к главному показывает его фото, а главный вариант — фото своего товара: ProductCard::infoModel(). */
@@ -373,25 +355,12 @@ final class ProductSource implements SourceInterface, CountedSource, CheckedPara
         return array_map('intval', $query->select(ShopCmsContentElement::tableName().'.id')->createCommand(\Yii::$app->db)->queryColumn());
     }
 
-    /** Действующий бренд или коллекция по коду, а если такого кода нет — по номеру. */
-    private static function find(string $class, string $ref, string $whose, string $many, string $param): int
-    {
-        $rows = (new Query)->select(['id', 'code'])->from($class::tableName())->andWhere(['is_active' => 1])
-            ->andWhere(ctype_digit($ref) ? ['or', ['code' => $ref], ['id' => (int)$ref]] : ['code' => $ref])->orderBy(['id' => SORT_ASC])->limit(20)->all(\Yii::$app->db);
-        $found = array_values(array_filter($rows, fn ($row) => mb_strtolower((string)$row['code']) === mb_strtolower($ref))) ?: $rows;
-        if (count($found) > 1) {
-            throw new BlockError("$param.ambiguous", "Действующих $many с кодом «{$ref}» несколько, укажите номер: ".implode(', ', array_column($found, 'id')));
-        }
-
-        return $found ? (int)$found[0]['id'] : throw new BlockError("$param.unknown", "$whose «{$ref}» в магазине нет, или она выключена. Нужен код или номер из справочника магазина");
-    }
-
     /** @return array<int, array> номер бренда => поля */
     private function brands(array $models, SourceContext $context): array
     {
         $ids = array_values(array_unique(array_filter(array_map(fn ($model) => (int)$model->shopProduct->brand_id, $models))));
 
-        return $ids ? $this->links(ShopBrand::find()->andWhere(['id' => $ids, 'is_active' => 1])->indexBy('id')->all(), 'brand', 'logo_image_id', $context) : [];
+        return $ids ? ReferenceSource::links(ShopBrand::find()->andWhere(['id' => $ids, 'is_active' => 1])->indexBy('id')->all(), 'brand', 'logo_image_id', $context) : [];
     }
 
     /** @return array<int, array> номер товара => поля первой коллекции */
@@ -404,17 +373,8 @@ final class ProductSource implements SourceInterface, CountedSource, CheckedPara
         foreach ($rows as $row) {
             $first[(int)$row['product']] ??= (int)$row['collection'];
         }
-        $links = $first ? $this->links(ShopCollection::find()->andWhere(['id' => array_values(array_unique($first))])->indexBy('id')->all(), 'collection', 'cms_image_id', $context) : [];
+        $links = $first ? ReferenceSource::links(ShopCollection::find()->andWhere(['id' => array_values(array_unique($first))])->indexBy('id')->all(), 'collection', 'cms_image_id', $context) : [];
 
         return array_map(fn ($id) => $links[$id] ?? null, $first);
-    }
-
-    /** @return array<int, array> */
-    private function links(array $models, string $field, string $image, SourceContext $context): array
-    {
-        $files = $context->uses("$field.image") ? Files::load(array_map(fn ($model) => $model->$image, $models)) : [];
-
-        return array_map(fn ($model) => ['id' => (int)$model->id, 'code' => $model->code, 'name' => (string)$model->name, 'url' => (string)$model->getUrl(),
-            'image' => $context->image($files[(int)$model->$image] ?? null, (string)$model->name, (string)$model->code)], $models);
     }
 }
