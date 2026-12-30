@@ -65,10 +65,10 @@ final class HeaderParts implements PartSource
             return '';
         }
         $isTotal = !empty($args['total']) && \Yii::$app->skeeks->site->shopSite->is_show_prices;
-        [$count, $total] = $isPreview ? [0, ''] : self::numbers($name, $isTotal);
+        $view = \Yii::$app->get('view', false);
+        [$count, $total] = $isPreview ? [0, ''] : self::once($view, $name, $isTotal);
         $label = ($args['label'] ?? '') !== '' ? $args['label'] : (self::LABELS[strtolower(substr((string)\Yii::$app->language, 0, 2))] ?? self::LABELS['en'])[$name];
         $class = "sx-part-$name";
-        $view = \Yii::$app->get('view', false);
         $isPreview || !$view instanceof View || self::register($view);
 
         return "<a class=\"$class".($count ? ' is-filled' : '').(($args['class'] ?? '') === '' ? '' : ' '.self::encode($args['class'])).'" href="'.self::encode(Url::to([self::URLS[$name]])).'" aria-label="'.self::encode(self::name($label, $count, $total))
@@ -83,6 +83,16 @@ final class HeaderParts implements PartSource
     private static function name(string $label, int $count, string $total): string
     {
         return $label.($count ? ": $count" : '').($total === '' ? '' : ", $total");
+    }
+
+    /** Часть стоит и в шапке, и в панели: числа читаются раз на страницу. */
+    private static function once($view, string $name, bool $isTotal): array
+    {
+        if (!$view instanceof View) {
+            return self::numbers($name, $isTotal);
+        }
+
+        return $view->params[self::class.':'.$name][(int)$isTotal] ??= self::numbers($name, $isTotal);
     }
 
     /**

@@ -1446,6 +1446,12 @@ class ShopOrder extends ActiveRecord
      */
     public function jsonSerialize()
     {
+        // Корзину для скрипта получает каждая страница магазина: товары, их записи, фото и свойства позиций читаются разом, а не по пять запросов на позицию.
+        $items = array_filter($this->shopOrderItems, function ($item) {
+            return !$item->isRelationPopulated('shopProduct');
+        });
+        $items && ShopOrderItem::find()->findWith(['shopProduct.shopProductWhithOffers', 'shopProduct.cmsContentElement.image', 'shopBasketProps'], $items);
+
         $result = ArrayHelper::merge($this->toArray([], $this->extraFields()), [
             'deliveryCalculation' => [
                 'inputHash' => ArrayHelper::getValue($this->deliveryHandlerData, 'deliveryCalculationHash'),
