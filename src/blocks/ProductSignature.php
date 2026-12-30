@@ -64,6 +64,13 @@ final class ProductSignature
      */
     public static function refreshSettings(): bool
     {
+        // Раз на страницу, сколько бы блоков магазина на ней ни стояло: страница — это компонент siteBlocks.
+        static $seen = null;
+        $page = \Yii::$app->get('siteBlocks', false);
+        if ($page && $seen && $seen->get() === $page) {
+            return true;
+        }
+        $seen = $page ? \WeakReference::create($page) : null;
         $row = false;
         $sites = [\Yii::$app->skeeks->site, \Yii::$app->cms->cmsSite];
         foreach ($sites[0] === $sites[1] ? [$sites[0]] : $sites as $site) {

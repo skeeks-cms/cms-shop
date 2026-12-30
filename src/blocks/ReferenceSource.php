@@ -29,8 +29,8 @@ use yii\db\Query;
  */
 abstract class ReferenceSource implements SourceInterface, CountedSource, CheckedParams, SignedSource
 {
-    /** Справочник прямо сейчас: меняется ли состав или порядок. Одна сверка на страницу. @var string|null */
-    private $directory;
+    /** @var array<string, string> справочник прямо сейчас, по одной сверке на страницу: directory() */
+    private $directory = [];
     /** @var array<string, ProductCounts> */
     private $counts = [];
     private $isRefreshed = false;
@@ -38,8 +38,12 @@ abstract class ReferenceSource implements SourceInterface, CountedSource, Checke
     /** Модель справочника. */
     abstract protected function model(): string;
 
-    /** Столбцы, от которых зависят отбор и порядок. Просмотров среди них быть не должно: они меняются при каждом показе страницы. @return string[] */
-    abstract protected function directoryColumns(): array;
+    /**
+     * Столбцы, от которых зависят порядок и отбор блока с такими параметрами. Просмотров среди них быть не должно: они меняются при каждом показе страницы.
+     *
+     * @return string[]
+     */
+    abstract protected function directoryColumns(string $sort, array $params): array;
 
     /** @return array<string, array> порядок => ORDER BY; у popular и products порядок считается отдельно */
     abstract protected function orders(): array;
@@ -149,7 +153,7 @@ abstract class ReferenceSource implements SourceInterface, CountedSource, Checke
         }
         // Номеров бывает и десять тысяч: параметрами запроса их не передать.
         $query->andWhere(new Expression('t.id IN ('.implode(',', array_keys($products)).')'));
-        $sort = $params['sort'] ?? (isset($params['ids']) ? null : 'own');
+        $sort = self::sort($params);
         $ids = array_map('intval', $query->orderBy($this->orders()[$sort] ?? ['t.id' => SORT_ASC])->column(\Yii::$app->db));
         // При равных числах порядок решает номер: иначе записи повторяются и пропадают.
         if ($sort === 'products') {
@@ -180,20 +184,28 @@ abstract class ReferenceSource implements SourceInterface, CountedSource, Checke
         $this->counts = [];
         $this->counts($context)->until();
         isset($params['section']) && $this->inSection($this->counts($context), 0);
-        $this->directory = null;
+        $this->directory = [];
     }
 
     public function signature(array $ids, array $params, SourceContext $context): ?string
     {
-        return md5(serialize([$this->directory ??= $this->directory(), $ids, $ids ? $this->content($ids, $context) : []]));
+        return md5(serialize([$this->directory($params), $ids, $ids ? $this->content($ids, $context) : []]));
     }
 
-    /** Весь справочник одним числом: выключили, переставили, переименовали, добавили — виден новый состав, а не только изменённая запись. */
-    private function directory(): string
+    private static function sort(array $params): ?string
     {
-        $columns = implode(", '|', ", array_map(fn ($column) => "IFNULL($column, '~')", $this->directoryColumns()));
+        return $params['sort'] ?? (isset($params['ids']) ? null : 'own');
+    }
 
-        return implode('-', (array)(new Query)->select(new Expression("COUNT(*), SUM(CRC32(CONCAT($columns))), BIT_XOR(CRC32(CONCAT('#', $columns)))"))->from($this->model()::tableName())->createCommand(\Yii::$app->db)->queryOne(\PDO::FETCH_NUM));
+    /**
+     * Действующий справочник несколькими суммами: выключили, переставили, переименовали, добавили — виден новый состав, а не только изменённая запись.
+     * Сверка идёт при каждом показе по всей таблице, поэтому в ней только столбцы, от которых зависит этот блок, а множитель-номер отличает перестановку.
+     */
+    private function directory(array $params): string
+    {
+        $sums = ['COUNT(*)', 'SUM(id)', ...array_map(fn ($column) => 'SUM(id * '.($column === 'name' || str_ends_with($column, 'alpha2') ? "CRC32($column)" : $column).')', $this->directoryColumns((string)self::sort($params), $params))];
+
+        return $this->directory[implode($sums)] ??= implode('-', (array)(new Query)->select(new Expression(implode(', ', $sums)))->from($this->model()::tableName())->where(['is_active' => 1])->createCommand(\Yii::$app->db)->queryOne(\PDO::FETCH_NUM));
     }
 
     protected function counts(SourceContext $context): ProductCounts

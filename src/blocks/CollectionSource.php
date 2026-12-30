@@ -58,9 +58,9 @@ final class CollectionSource extends ReferenceSource
         return ShopCollection::class;
     }
 
-    protected function directoryColumns(): array
+    protected function directoryColumns(string $sort, array $params): array
     {
-        return ['id', 'is_active', 'priority', 'name', 'created_at', 'shop_brand_id', 'cms_image_id'];
+        return [...(['own' => ['priority', 'name'], 'name' => ['name'], 'new' => ['created_at']][$sort] ?? []), ...(isset($params['has']) ? ['cms_image_id'] : []), ...(isset($params['brand']) ? ['shop_brand_id'] : [])];
     }
 
     protected function orders(): array

@@ -53,9 +53,9 @@ final class BrandSource extends ReferenceSource
         return ShopBrand::class;
     }
 
-    protected function directoryColumns(): array
+    protected function directoryColumns(string $sort, array $params): array
     {
-        return ['id', 'is_active', 'priority', 'name', 'country_alpha2', 'logo_image_id'];
+        return [...(['own' => ['priority', 'name'], 'name' => ['name']][$sort] ?? []), ...(isset($params['has']) ? ['logo_image_id'] : []), ...(isset($params['country']) ? ['country_alpha2'] : [])];
     }
 
     protected function orders(): array
