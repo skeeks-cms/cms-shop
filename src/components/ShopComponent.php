@@ -1110,6 +1110,14 @@ SQL
      */
     public function getAllStores()
     {
+        // Свои и поставщиков — одним запросом, если ни тех, ни других ещё не читали и проект их не подменил.
+        if ($this->_stores === null && $this->_supplierStores === null && get_class($this) === self::class) {
+            $stores = [0 => [], 1 => []];
+            foreach (ShopStore::find()->cmsSite()->andWhere(['is_supplier' => [0, 1]])->all() as $store) {
+                $stores[(int)$store->is_supplier][] = $store;
+            }
+            [$this->_stores, $this->_supplierStores] = $stores;
+        }
         $stores = $this->stores;
         return ArrayHelper::merge($stores, $this->supplierStores);
     }

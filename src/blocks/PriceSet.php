@@ -45,6 +45,7 @@ final class PriceSet
         }
         $discounts = ProductPriceHelper::getUserShopDiscounts($user ? $user->id : null);
         $settings = \Yii::$app->skeeks->site->shopSite;
+        $shop->allStores; // оба вида складов одним запросом
 
         return new self(json_encode([
             array_keys($shop->getCanBuyTypePrices($user)),

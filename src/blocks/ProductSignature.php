@@ -116,7 +116,8 @@ final class ProductSignature
         $codes = $this->codes + array_fill_keys(array_column($prices, 3), true);
         ksort($codes);
         // Курс — дважды: дешёвый вариант выбирает запрос, а сумму переводит память. Они могли прочесть его в разное время.
-        $parts = [$this->common, $ids, $rows, $chain, $prices, $stock, array_map(fn ($code) => MoneyCurrency::getByCode((string)$code)?->course, array_keys($codes))];
+        // Валюта одна — память ничего не переводит.
+        $parts = [$this->common, $ids, $rows, $chain, $prices, $stock, count($codes) > 1 ? array_map(fn ($code) => MoneyCurrency::getByCode((string)$code)?->course, array_keys($codes)) : null];
         $elements = array_merge($products, array_column($chain, 'id'));
         if ($this->isTrees) {
             $parts[] = (new Query)->select(['element_id', 'tree_id'])->from('{{%cms_content_element_tree}}')->where(['element_id' => $elements])->orderBy(['id' => SORT_ASC])->all($db);
