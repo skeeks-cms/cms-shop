@@ -6,6 +6,7 @@ use skeeks\cms\models\CmsCountry;
 use skeeks\cms\shop\controllers\BrandController;
 use skeeks\cms\shop\models\ShopBrand;
 use skeeks\siteblocks\source\SourceContext;
+use yii\db\Query;
 
 /** Поле «Бренд»: item.props.brand.name, item.props.brands[].logo. */
 final class BrandLinks extends ReferenceLinks
@@ -47,8 +48,8 @@ final class BrandLinks extends ReferenceLinks
         return ['logo' => ['logo_image_id'], 'intro' => ['description_short'], 'country' => ['country_alpha2'], 'site_url' => ['website_url']];
     }
 
-    protected function more(callable $uses): array
+    protected function more(callable $uses, Query $named): array
     {
-        return $uses('country') ? [self::sum(CmsCountry::tableName(), ['alpha2', 'name'])] : [];
+        return $uses('country') ? [self::sum(CmsCountry::tableName(), [], ['alpha2', 'name'])] : [];
     }
 }

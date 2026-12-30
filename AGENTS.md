@@ -218,7 +218,8 @@ properties\BrandPropertyType и CollectionPropertyType (общее — Reference
 - getAsHtml() экранирует название: таблица админки выводит его как HTML.
 В блоках: blocks\BrandLinks и CollectionLinks (params['siteBlocks']['links']), поля — от BrandSource и CollectionSource, rows() с $path.
 - «Есть показанные товары этого сайта» здесь не требуется: поле заполнил автор. Числа товаров — этого сайта.
-- Правку мимо моделей видит rule(): сумма CRC32 всех строк справочника по столбцам, нужным шаблону. Новое поле шаблона обязано
+- Правку мимо моделей видит rule(): сумма CRC32 строк справочника, которые стоят в этом поле, по столбцам, нужным шаблону.
+  Весь справочник не перебирать: в общей базе он огромный, а запрос идёт при каждом показе. Новое поле шаблона обязано
   назвать свой столбец в columns() или таблицу в more().
 Испытания — в cms-site-blocks: tests/stand/bfields.php и mutations-bfields.php, форма — browser-bfields.py.
 

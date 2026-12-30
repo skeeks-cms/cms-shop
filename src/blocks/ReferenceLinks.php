@@ -39,8 +39,14 @@ abstract class ReferenceLinks implements LinkSource
     /** Поле шаблона => столбцы таблицы, от которых оно зависит. @return array<string, string[]> */
     abstract protected static function columns(): array;
 
-    /** Отпечаток связанных таблиц для полей, которые назвал шаблон. @param callable $uses fn (string $field): bool @return string[] */
-    abstract protected function more(callable $uses): array;
+    /**
+     * Отпечаток связанных таблиц для полей, которые назвал шаблон.
+     *
+     * @param callable $uses fn (string $field): bool
+     * @param Query $named номера записей, которые стоят в поле
+     * @return string[]
+     */
+    abstract protected function more(callable $uses, Query $named): array;
 
     private function source(): ReferenceSource
     {
@@ -80,13 +86,13 @@ abstract class ReferenceLinks implements LinkSource
     }
 
     /**
-     * Обмен и импорт меняют справочник мимо моделей, поэтому одних меток мало: в ключ блока входит отпечаток всех строк справочника по столбцам, которые
-     * нужны шаблону. Это один короткий запрос на показ; числа товаров в нём не участвуют, у них свой срок.
+     * Обмен и импорт меняют справочник мимо моделей, поэтому одних меток мало: в ключ блока входит отпечаток строк справочника, которые стоят в этом поле, по
+     * столбцам, которые нужны шаблону. Это один короткий запрос на показ; числа товаров в нём не участвуют, у них свой срок.
      */
-    public function rule(SourceContext $context, string $path): ?CacheRule
+    public function rule(SourceContext $context, string $path, Query $named): ?CacheRule
     {
         $uses = fn (string $field) => $context->uses(ContentRecords::join($path, $field));
-        $marks = [self::sum(static::model()::tableName(), ['is_active', 'code', 'name', ...array_merge(...array_values(array_filter(static::columns(), $uses, ARRAY_FILTER_USE_KEY)))]), ...$this->more($uses)];
+        $marks = [self::sum(static::model()::tableName(), ['id' => $named], ['is_active', 'code', 'name', ...array_merge(...array_values(array_filter(static::columns(), $uses, ARRAY_FILTER_USE_KEY)))]), ...$this->more($uses, $named)];
         if (self::isCounted($context, $path)) {
             ProductSignature::refreshSettings();
             $key = ShownProducts::key($context);
@@ -99,10 +105,10 @@ abstract class ReferenceLinks implements LinkSource
         return new CacheRule([DataTags::files()], static::name().':'.md5(implode(';', $marks)));
     }
 
-    /** Содержимое таблицы одним числом. Номер стоит внутри, поэтому перестановка значений между строками видна тоже. */
-    protected static function sum(string $table, array $columns): string
+    /** Содержимое строк одним числом. Номер стоит внутри, поэтому перестановка значений между строками видна тоже. */
+    protected static function sum(string $table, array $where, array $columns): string
     {
-        $row = (new Query)->select(new Expression("COUNT(*), SUM(CRC32(CONCAT_WS('|', id, ".implode(', ', array_map(fn ($column) => "IFNULL([[$column]], '-')", array_unique($columns))).')))'))->from($table)->createCommand(\Yii::$app->db)->queryOne(\PDO::FETCH_NUM);
+        $row = (new Query)->select(new Expression("COUNT(*), SUM(CRC32(CONCAT_WS('|', id, ".implode(', ', array_map(fn ($column) => "IFNULL([[$column]], '-')", array_unique($columns))).')))'))->from($table)->where($where)->createCommand(\Yii::$app->db)->queryOne(\PDO::FETCH_NUM);
 
         return implode('-', $row);
     }

@@ -8,6 +8,7 @@ use skeeks\cms\shop\models\ShopBrand;
 use skeeks\cms\shop\models\ShopCollection;
 use skeeks\cms\shop\models\ShopCollectionSticker;
 use skeeks\siteblocks\source\SourceContext;
+use yii\db\Query;
 
 /** Поле «Коллекция»: item.props.collection.name, item.props.collections[].brand.name. */
 final class CollectionLinks extends ReferenceLinks
@@ -49,13 +50,15 @@ final class CollectionLinks extends ReferenceLinks
         return ['image' => ['cms_image_id'], 'images' => ['cms_image_id'], 'intro' => ['description_short'], 'brand' => ['shop_brand_id']];
     }
 
-    protected function more(callable $uses): array
+    protected function more(callable $uses, Query $named): array
     {
+        $brands = (new Query)->select('shop_brand_id')->from(ShopCollection::tableName())->where(['id' => $named]);
+
         return [
-            ...($uses('brand') ? [self::sum(ShopBrand::tableName(), ['is_active', 'code', 'name', 'logo_image_id', 'country_alpha2'])] : []),
-            ...($uses('brand.country') ? [self::sum(CmsCountry::tableName(), ['alpha2', 'name'])] : []),
-            ...($uses('labels') ? [self::sum(ShopCollectionSticker::tableName(), ['name', 'color', 'priority']), self::sum('{{%shop_collection2sticker}}', ['shop_collection_id', 'shop_collection_sticker_id'])] : []),
-            ...($uses('images') ? [self::sum('{{%shop_collection2image}}', ['shop_collection_id', 'storage_file_id'])] : []),
+            ...($uses('brand') ? [self::sum(ShopBrand::tableName(), ['id' => $brands], ['is_active', 'code', 'name', 'logo_image_id', 'country_alpha2'])] : []),
+            ...($uses('brand.country') ? [self::sum(CmsCountry::tableName(), [], ['alpha2', 'name'])] : []),
+            ...($uses('labels') ? [self::sum(ShopCollectionSticker::tableName(), [], ['name', 'color', 'priority']), self::sum('{{%shop_collection2sticker}}', ['shop_collection_id' => $named], ['shop_collection_id', 'shop_collection_sticker_id'])] : []),
+            ...($uses('images') ? [self::sum('{{%shop_collection2image}}', ['shop_collection_id' => $named], ['shop_collection_id', 'storage_file_id'])] : []),
         ];
     }
 }
