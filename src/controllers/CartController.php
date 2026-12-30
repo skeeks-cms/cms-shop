@@ -813,8 +813,7 @@ class CartController extends Controller
                 $basket->delete();
             }
 
-            \Yii::$app->shop->shopUser->shopOrder->link('cmsSite', \Yii::$app->skeeks->site);
-            $rr->data = \Yii::$app->shop->shopUser->shopOrder->jsonSerialize();
+            $rr->data = $this->recalculatedOrder()->jsonSerialize();
             $rr->success = true;
             $rr->message = "";
 
@@ -890,10 +889,7 @@ class CartController extends Controller
                 }
             }
 
-            \Yii::$app->shop->shopUser->shopOrder->link('cmsSite', \Yii::$app->skeeks->site);
-            \Yii::$app->shop->shopUser->shopOrder->refresh();
-
-            $rr->data = ArrayHelper::merge(\Yii::$app->shop->shopUser->shopOrder->jsonSerialize(), [
+            $rr->data = ArrayHelper::merge($this->recalculatedOrder()->jsonSerialize(), [
                 'eventData' => $eventData,
             ]);
             return (array)$rr;
@@ -924,7 +920,7 @@ class CartController extends Controller
                     $orderItem->recalculate()->save();
                 };
 
-                $rr->data = \Yii::$app->shop->shopUser->shopOrder->jsonSerialize();
+                $rr->data = $this->recalculatedOrder()->jsonSerialize();
                 $rr->success = true;
                 $rr->message = \Yii::t('skeeks/shop/app', 'Your coupon was successfully deleted');
 
@@ -1003,7 +999,7 @@ class CartController extends Controller
                 };
                 //\Yii::$app->shop->shopUser->shopOrder->recalculate()->save();
 
-                $rr->data = \Yii::$app->shop->shopUser->shopOrder->jsonSerialize();
+                $rr->data = $this->recalculatedOrder()->jsonSerialize();
                 $rr->success = true;
                 $rr->message = \Yii::t('skeeks/shop/app', 'Coupon successfully installed');
 
@@ -1016,6 +1012,23 @@ class CartController extends Controller
         } else {
             return $this->goBack();
         }
+    }
+
+    /**
+     * Корзина после изменения: позиции и купоны прочитаны заново, итог посчитан и сохранён. Без этого ответ уносил сумму по прежним позициям, и «Итого»
+     * с числом в шапке расходились с корзиной до обновления страницы.
+     *
+     * @return ShopOrder
+     */
+    protected function recalculatedOrder()
+    {
+        $order = \Yii::$app->shop->shopUser->shopOrder;
+        $order->refresh();
+        $order->recalculate();
+        $order->link('cmsSite', \Yii::$app->skeeks->site);
+        $order->refresh();
+
+        return $order;
     }
 
     protected function normalizeProductQuantity(ShopProduct $product, $quantity)
