@@ -25,9 +25,13 @@ final class ShownProducts
     /** Вид содержимого, в котором лежат товары: он у магазина один. */
     public static function contentId(SourceContext $context): int
     {
+        // У сайта, собранного без магазина (модель ядра, консоль), такого свойства нет вовсе.
+        if (!isset(\Yii::$app->skeeks->site->shopSite)) {
+            throw new BlockError('product.shop', 'На этом сайте нет магазина');
+        }
         $id = $context->cache->remember(['shop-content'], [DataTags::schema()], fn () => (int)(\Yii::$app->shop->contentProducts->id ?? 0));
 
-        return $id && \Yii::$app->skeeks->site->shopSite ? $id : throw new BlockError('product.shop', 'На этом сайте нет магазина');
+        return $id ?: throw new BlockError('product.shop', 'На этом сайте нет магазина');
     }
 
     /** Одна строка на товар; сам товар — shopProduct. */

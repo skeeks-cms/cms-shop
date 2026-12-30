@@ -12,6 +12,11 @@ use skeeks\siteblocks\template\Type;
 /** Число товаров у раздела сайта: item.products_count в блоках section и menu и у раздела записи. */
 final class SectionCounts implements FieldSource
 {
+    public static function names(): array
+    {
+        return ['products_count'];
+    }
+
     public function fields(SourceContext $context): array
     {
         try {
