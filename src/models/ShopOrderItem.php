@@ -308,12 +308,13 @@ class ShopOrderItem extends ActiveRecord
 
 
         $productPrice = $product->minProductPrice ? $product->minProductPrice : $product->baseProductPrice;
-        $productPriceMoney = $productPrice->money->convertToCurrency(\Yii::$app->money->currencyCode);
+        // У товара «цена по запросу» строки цены может не быть вовсе: позиция ложится с нулевой ценой.
+        $productPriceMoney = $productPrice ? $productPrice->money->convertToCurrency(\Yii::$app->money->currencyCode) : new Money('0', \Yii::$app->money->currencyCode);
 
         $this->measure_name = $product->measure->symbol;
         $this->measure_code = $product->measure->code;
-        $this->shop_product_price_id = $productPrice->id;
-        $this->notes = $productPrice->typePrice->name;
+        $this->shop_product_price_id = $productPrice ? $productPrice->id : null;
+        $this->notes = $productPrice ? $productPrice->typePrice->name : '';
 
         $this->name = $product->cmsContentElement->productName;
         //$this->name = $parentElement ? $parentElement->name : $product->cmsContentElement->name;
@@ -332,9 +333,9 @@ class ShopOrderItem extends ActiveRecord
         $this->discount_amount = 0;
         $this->discount_value = "";
         $this->discount_name = "";
-        $this->amount = $priceHelper->minMoney->convertToCurrency(\Yii::$app->money->currencyCode)->amount;
+        $this->amount = $productPrice ? $priceHelper->minMoney->convertToCurrency(\Yii::$app->money->currencyCode)->amount : 0;
 
-        if ($priceHelper->hasDiscount) {
+        if ($productPrice && $priceHelper->hasDiscount) {
             $this->discount_amount = $priceHelper->discountMoney->convertToCurrency(\Yii::$app->money->currencyCode)->amount;
             if ($this->discount_amount) {
                 $this->amount = $this->amount + $this->discount_amount;

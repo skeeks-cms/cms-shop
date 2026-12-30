@@ -13,6 +13,7 @@ use skeeks\cms\helpers\RequestResponse;
 use skeeks\cms\models\CmsUser;
 use skeeks\cms\money\Money;
 use skeeks\cms\shop\components\ShopComponent;
+use skeeks\cms\shop\helpers\ProductPurchase;
 use skeeks\cms\shop\models\ShopBasket;
 use skeeks\cms\shop\models\ShopDelivery;
 use skeeks\cms\shop\models\ShopDiscountCoupon;
@@ -339,18 +340,11 @@ class CartController extends Controller
                     throw new UserException('Укажите телефон');
                 }
 
-                /**
-                 * @var ShopProduct $product
-                 */
-                $product = ShopProduct::find()->where(['id' => $product_id])->one();
-
-                if (!$product) {
-                    throw new UserException(\Yii::t('skeeks/shop/app', 'This product is not found, it may be removed.'));
+                $element = ProductPurchase::findElements([$product_id])[$product_id] ?? null;
+                if ($refusal = ProductPurchase::refusal($element, true)) {
+                    throw new UserException($refusal);
                 }
-
-                if ($product->isOffersProduct) {
-                    throw new UserException('Выберите торговое предложение товара.');
-                }
+                $product = $element->shopProduct;
 
                 $quantity = $this->normalizeProductQuantity($product, $quantity);
 
@@ -520,23 +514,15 @@ class CartController extends Controller
 
         if ($rr->isRequestAjaxPost()) {
 
-            $product_id = \Yii::$app->request->post('product_id');
+            $product_id = (int)\Yii::$app->request->post('product_id');
             $quantity = \Yii::$app->request->post('quantity');
 
-            /**
-             * @var ShopProduct $product
-             */
-            $product = ShopProduct::find()->where(['id' => $product_id])->one();
-
-            if (!$product) {
-                $rr->message = \Yii::t('skeeks/shop/app', 'This product is not found, it may be removed.');
+            $element = ProductPurchase::findElements([$product_id])[$product_id] ?? null;
+            if ($refusal = ProductPurchase::refusal($element)) {
+                $rr->message = $refusal;
                 return (array)$rr;
             }
-
-            if ($product->isOffersProduct) {
-                $rr->message = \Yii::t('skeeks/shop/app', 'Этот товар является общим, и не может быть добавлен в корзину.');
-                return (array)$rr;
-            }
+            $product = $element->shopProduct;
 
             if ($product->measure_ratio > 1) {
 
@@ -625,25 +611,24 @@ class CartController extends Controller
 
             $products = (array)\Yii::$app->request->post('products');
 
+            // Набор ложится целиком или не ложится вовсе: сначала проверяются все товары.
+            $ids = array_map(static function ($data) {
+                return (int)ArrayHelper::getValue($data, "product_id");
+            }, $products);
+            $elements = $ids ? ProductPurchase::findElements($ids) : [];
+            foreach (array_unique($ids) as $id) {
+                if ($refusal = ProductPurchase::refusal($elements[$id] ?? null)) {
+                    $rr->message = (isset($elements[$id]) ? 'Товар «'.Html::encode($elements[$id]->productName).'»: ' : '').$refusal.' Набор не добавлен в корзину.';
+                    return (array)$rr;
+                }
+            }
+
             $productsData = [];
             foreach ($products as $data) {
                 $product_id = (int)ArrayHelper::getValue($data, "product_id");
                 $quantity = (float)ArrayHelper::getValue($data, "quantity");
 
-                /**
-                 * @var ShopProduct $product
-                 */
-                $product = ShopProduct::find()->where(['id' => $product_id])->one();
-
-                if (!$product) {
-                    $rr->message = \Yii::t('skeeks/shop/app', 'This product is not found, it may be removed.');
-                    return (array)$rr;
-                }
-
-                if ($product->isOffersProduct) {
-                    $rr->message = \Yii::t('skeeks/shop/app', 'Этот товар является общим, и не может быть добавлен в корзину.');
-                    return (array)$rr;
-                }
+                $product = $elements[$product_id]->shopProduct;
 
                 if ($product->measure_ratio > 1) {
                     if ($quantity % $product->measure_ratio != 0) {

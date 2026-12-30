@@ -10,6 +10,7 @@ use skeeks\cms\money\models\MoneyCurrency;
 use skeeks\cms\money\Money;
 use skeeks\cms\shop\delivery\DeliveryCheckoutModel;
 use skeeks\cms\shop\helpers\ProductPriceHelper;
+use skeeks\cms\shop\helpers\ProductPurchase;
 use skeeks\cms\shop\models\queries\ShopOrderQuery;
 use skeeks\cms\shop\Module;
 use skeeks\cms\validators\PhoneValidator;
@@ -1738,7 +1739,8 @@ class ShopOrder extends ActiveRecord
                 throw new \yii\base\UserException("Товар «{$label}» больше недоступен. Удалите его из корзины.");
             }
             $helper = $this->getProductPriceHelper($element);
-            if (!$helper->price->id || $helper->price->price <= 0) {
+            // Товар без цены проходит, только если магазин разрешил класть такой в корзину.
+            if ((!$helper->price->id || $helper->price->price <= 0) && !ProductPurchase::isFreeAllowed($element)) {
                 throw new \yii\base\UserException("Для товара «{$label}» больше нет цены. Удалите его из корзины.");
             }
             $currency = $this->currency_code;
@@ -1767,18 +1769,16 @@ class ShopOrder extends ActiveRecord
 
     protected function availableCheckoutElements(array $ids)
     {
-        $query = ShopCmsContentElement::find()->active()->cmsSite()->publishedTime()
-            ->andWhere([ShopCmsContentElement::tableName().'.id' => $ids])
-            ->with('shopProduct.shopProductPrices');
-        \Yii::$app->shop->filterByQuantityQuery($query);
-        $elements = $query->indexBy('id')->all();
-        $parents = array_filter(ArrayHelper::getColumn($elements, 'shopProduct.offers_pid'));
-        $activeParents = $parents ? ShopCmsContentElement::find()->active()->cmsSite()->publishedTime()
-            ->andWhere(['id' => $parents])->select('id')->column() : [];
-        return array_filter($elements, static function ($element) use ($activeParents) {
-            $parent = $element->shopProduct ? $element->shopProduct->offers_pid : null;
-            return !$parent || in_array($parent, $activeParents);
-        });
+        $elements = ProductPurchase::findElements($ids, true);
+        // Списки показывают только наличие, а кнопка под заказ разрешена: корзина такой товар приняла, оформление с ней не спорит.
+        if ($rest = array_diff($ids, array_keys($elements))) {
+            foreach (ProductPurchase::findElements($rest) as $id => $element) {
+                if (ProductPurchase::refusal($element) === null) {
+                    $elements[$id] = $element;
+                }
+            }
+        }
+        return $elements;
     }
 
     /**

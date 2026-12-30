@@ -192,6 +192,25 @@
         },
 
         /**
+         * Сервер отказал: покупатель видит причину, а события добавления и выезжающей корзины нет.
+         *
+         * @param response
+         * @returns {boolean}
+         */
+        _isCartRefused: function (response) {
+            if (response && response.success) {
+                return false;
+            }
+            var message = (response && response.message) || 'Не удалось добавить товар в корзину';
+            if (sx.notify && sx.notify.error) {
+                sx.notify.error(message);
+            } else {
+                window.alert($('<div>').html(message).text());
+            }
+            return true;
+        },
+
+        /**
          * @returns {sx.classes.AjaxQuery}
          */
         ajaxQuery: function () {
@@ -380,6 +399,9 @@
             });
 
             ajax.onSuccess(function (e, data) {
+                if (self._isCartRefused(data.response)) {
+                    return;
+                }
                 self.set('cartData', data.response.data);
 
                 self.trigger('addProduct', {
@@ -433,6 +455,9 @@
             });
 
             ajax.onSuccess(function (e, data) {
+                if (self._isCartRefused(data.response)) {
+                    return;
+                }
                 self.set('cartData', data.response.data);
 
                 self.trigger('addProducts', products);
