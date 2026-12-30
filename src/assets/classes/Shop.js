@@ -192,7 +192,7 @@
         },
 
         /**
-         * Сервер отказал: покупатель видит причину, а события добавления и выезжающей корзины нет.
+         * Сервер отказал: покупатель видит причину, событий добавления нет. Событие addRefused — теме: закрыть открытую заранее корзину.
          *
          * @param response
          * @returns {boolean}
@@ -207,6 +207,7 @@
             } else {
                 window.alert($('<div>').html(message).text());
             }
+            this.trigger('addRefused', {'message': message});
             return true;
         },
 
