@@ -208,8 +208,8 @@ final class ProductCounts
             $placesOf[$id] = (int)$section;
         }
         unset($rows);
-        $extra = $this->links('{{%cms_content_element_tree}}', 'element_id', 'tree_id', $table, $brandOf);
-        $links = $this->links('{{%shop_product2collection}}', 'shop_product_id', 'shop_collection_id', $table, $brandOf);
+        $extra = $this->links('{{%cms_content_element_tree}}', 'element_id', 'tree_id', $brandOf);
+        $links = $this->links('{{%shop_product2collection}}', 'shop_product_id', 'shop_collection_id', $brandOf);
         $paths = $this->paths();
 
         $brands = $sections = $collections = $brandsIn = $collectionsIn = [];
@@ -260,16 +260,16 @@ final class ProductCounts
     }
 
     /**
-     * Связи показанных товаров этого сайта.
+     * Связи показанных товаров. Читаются отрезком номеров по индексу, без соединения с товарами: оно втрое дороже, а лишнее отсеивается здесь же.
      *
      * @param array<int, int> $shown номер товара => что угодно
      * @return array<int, int[]>
      */
-    private function links(string $links, string $product, string $target, string $elements, array $shown): array
+    private function links(string $links, string $product, string $target, array $shown): array
     {
         $result = [];
-        foreach ((new Query)->select(["l.$product", "l.$target"])->from(['l' => $links])->innerJoin(['e' => $elements], "e.id = l.$product")
-            ->where(['e.cms_site_id' => $this->siteId])->createCommand($this->db)->queryAll(\PDO::FETCH_NUM) as [$id, $to]) {
+        $ids = array_keys($shown);
+        foreach ($ids ? (new Query)->select([$product, $target])->from($links)->where(['between', $product, min($ids), max($ids)])->createCommand($this->db)->queryAll(\PDO::FETCH_NUM) : [] as [$id, $to]) {
             isset($shown[$id]) && $result[$id][] = (int)$to;
         }
 
