@@ -104,6 +104,11 @@ return static function (PDO $db): array {
     $p['varNone'] = $variants('Варианты без цены', [null, null], ['brand' => 'epsilon', 'views' => 1]);
     // Самый дешёвый вариант закончился: при показе только наличия цена — от другого.
     $p['varOut'] = $variants('Варианты, дешёвого нет', [$rub(100), $rub(3300)], ['brand' => 'beta', 'stock' => [0, 5]]);
+    // У вариантов цены нет, а у самого товара есть: карточка пишет его цену. Цена только у выключенного варианта: карточка без цены.
+    $p['varOwn'] = $variants('Варианты, цена у товара', [null, null], ['brand' => 'beta']);
+    $add('shop_product_price', ['product_id' => $p['varOwn'], 'type_price_id' => $sites['pravila']['price'], 'price' => 6100, 'currency_code' => 'RUB']);
+    $p['varOff'] = $variants('Варианты, цена у выключенного', [null], ['brand' => 'epsilon']);
+    $db->exec("UPDATE cms_content_element SET active = 'N' WHERE id = ".$product('pravila', 'rules', 'Варианты, цена у выключенного, он сам', $rub(80), 5, ['type' => 'offer', 'parent' => $p['varOff']]));
     // Приманки: выключенный вариант дешевле всех, бесплатный — без цены, закончившийся лежит на складе соседнего магазина.
     $db->exec("UPDATE cms_content_element SET active = 'N' WHERE id = ".$product('pravila', 'rules', 'Варианты в рублях, выключенный', $rub(60), 5, ['type' => 'offer', 'parent' => $p['varRub']]));
     $product('pravila', 'rules', 'Варианты в рублях, бесплатный', $rub(0), 5, ['type' => 'offer', 'parent' => $p['varRub']]);

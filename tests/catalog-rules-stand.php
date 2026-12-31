@@ -95,7 +95,7 @@ $test('filters.off', function () use ($get, $theme, $list, $same) {
 
 /* 2, 5, 6, 8. Один набор на всех сочетаниях. Что показано при этих настройках: [раздел, Альфа, Бета, Эпсилон, коллекция main]. */
 $shown = static function (int $noPrice, int $stock) use ($p): array {
-    $all = ['dear' => 1, 'cheap' => 1, 'out' => $stock ? 0 : 1, 'zero' => $noPrice, 'none' => $noPrice, 'usd' => 1, 'varRub' => 1, 'varUsd' => 1, 'varNone' => $noPrice, 'varOut' => 1];
+    $all = ['dear' => 1, 'cheap' => 1, 'out' => $stock ? 0 : 1, 'zero' => $noPrice, 'none' => $noPrice, 'usd' => 1, 'varRub' => 1, 'varUsd' => 1, 'varNone' => $noPrice, 'varOut' => 1, 'varOwn' => 1, 'varOff' => $noPrice];
 
     return array_keys(array_filter($all));
 };
@@ -109,7 +109,7 @@ foreach ([1, 0] as $noPrice) {
         }
     }
 }
-$groups = ['alfa' => ['dear', 'cheap', 'out', 'zero'], 'beta' => ['usd', 'varRub', 'varUsd', 'varOut'], 'epsilon' => ['none', 'varNone']];
+$groups = ['alfa' => ['dear', 'cheap', 'out', 'zero'], 'beta' => ['usd', 'varRub', 'varUsd', 'varOut', 'varOwn'], 'epsilon' => ['none', 'varNone', 'varOff']];
 $inCollection = ['dear', 'cheap', 'out', 'zero', 'none'];
 $apply = static function (array $combo) use ($set, $theme): string {
     [$noPrice, $stock, $prices, $filters] = $combo;
@@ -199,7 +199,7 @@ $test('collection.sites', function () use ($db, $data, $get, $list, $names, $sor
 $test('set.search', function () use ($combos, $apply, $shown, $get, $list, $names, $sorted, $same) {
     foreach ($combos as $combo) {
         $what = $apply($combo);
-        $want = array_values(array_intersect(['varRub', 'varUsd', 'varNone', 'varOut'], $shown($combo[0], $combo[1])));
+        $want = array_values(array_intersect(['varRub', 'varUsd', 'varNone', 'varOut', 'varOwn', 'varOff'], $shown($combo[0], $combo[1])));
         [$code, $html] = $get('/~search?q='.rawurlencode('Варианты'), 'sx-search-result-lazy');
         $same([200, $sorted($want)], [$code, $sorted($names($list($html)))], $what.'поиск');
         $same(1, preg_match('~<h2[^>]*>'.(count($want) ?: 'нет').' ~u', $html), $what.'число в поиске');
@@ -222,7 +222,7 @@ $test('set.brands', function () use ($combos, $apply, $shown, $groups, $get, $sa
 
 /* 3. Ползунок, фильтр и порядок считают цену одинаково: цена товара с вариантами — от самого дешёвого показанного, всё в валюте сайта. */
 $course = $data['course'];
-$prices = static fn (int $stock): array => ($stock ? [] : ['out' => 300.0]) + ['cheap' => 700.0, 'usd' => 20 * $course, 'varRub' => 2500.0, 'varOut' => $stock ? 3300.0 : 100.0, 'varUsd' => 100 * $course, 'dear' => 9000.0];
+$prices = static fn (int $stock): array => ($stock ? [] : ['out' => 300.0]) + ['cheap' => 700.0, 'usd' => 20 * $course, 'varRub' => 2500.0, 'varOut' => $stock ? 3300.0 : 100.0, 'varUsd' => 100 * $course, 'dear' => 9000.0, 'varOwn' => 6100.0];
 $test('price.slider', function () use ($set, $get, $slider, $same, $prices, $pjaxOf) {
     foreach ([0, 1] as $stock) {
         $set(['is_show_product_no_price' => 0, 'is_show_product_only_quantity' => $stock]);
@@ -236,7 +236,7 @@ $test('price.slider', function () use ($set, $get, $slider, $same, $prices, $pja
 $test('price.filter', function () use ($set, $get, $filter, $site, $list, $names, $sorted, $same, $prices) {
     foreach ([0, 1] as $stock) {
         $set(['is_show_product_only_quantity' => $stock]);
-        foreach ([[50, 650], [650, 2000], [2400, 3500], [7900, 9100]] as [$from, $to]) {
+        foreach ([[50, 650], [650, 2000], [2400, 3500], [7900, 9100], [6000, 6200]] as [$from, $to]) {
             $want = array_keys(array_filter($prices($stock), static fn ($price) => $price >= $from && $price <= $to));
             $html = $get('/catalog/pravila?sx-catalog-view=product&'.$filter(["p{$site['price']}" => ['f' => $from, 't' => $to]]))[1];
             $same($sorted($want), $sorted($names($list($html))), "цена от $from до $to, только наличие $stock");
@@ -257,7 +257,23 @@ $test('price.order.all', function () use ($get, $filter, $list, $names, $sorted,
     foreach (['price', '-price'] as $order) {
         $got = $names($list($get('/catalog/pravila?sx-catalog-view=product&'.$filter(['s' => ['value' => $order]]))[1]));
         $same($sorted($shown(1, 0)), $sorted($got), "все товары раздела в порядке $order");
-        $same(['none', 'varNone'], $sorted(array_slice($got, -2)), "без строки цены — в конце, $order");
+        $same(['none', 'varNone', 'varOff'], $sorted(array_slice($got, -3)), "без строки цены — в конце, $order");
+    }
+});
+
+/* Список и карточка говорят одно: при скрытых товарах без цены у каждой карточки цена есть, а порядок «Сначала дешёвые» — это порядок цен в карточках. */
+$test('price.cards', function () use ($set, $get, $filter, $list, $same, $prices, $names) {
+    foreach ([0, 1] as $stock) {
+        $set(['is_show_product_no_price' => 0, 'is_show_product_only_quantity' => $stock]);
+        $html = $get('/catalog/pravila?sx-catalog-view=product&'.$filter(['s' => ['value' => 'price']]))[1];
+        $got = [];
+        foreach (array_slice(preg_split('~sx-product-card-wrapper[^"]*" data-key=~', $html), 1) as $card) {
+            preg_match('~class="[^"]*sx-new-price[^"]*"[^>]*>(.*?)₽~s', $card, $m);
+            $got[(int)ltrim($card, '"')] = isset($m[1]) ? (float)preg_replace('~\D~u', '', strip_tags($m[1])) : null;
+        }
+        $want = $prices($stock);
+        asort($want);
+        $same($want, array_combine($names(array_keys($got)), $got), "цены карточек по порядку, только наличие $stock");
     }
 });
 

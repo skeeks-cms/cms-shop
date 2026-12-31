@@ -221,7 +221,8 @@ class PriceFiltersHandler extends Model
 
     /**
      * Цена товара в валюте сайта — realPrice: одна для фильтра, границ ползунка и порядка. У товара с вариантами это цена самого дешёвого из тех,
-     * что показаны: так же считает карточка (helpers\CheapestOffers). Цены нет — null, товар из списка не пропадает.
+     * что показаны, а если у вариантов цены нет — его собственная: так же считает карточка (helpers\CheapestOffers, ShopOrder::getProductPriceHelper()).
+     * Цены нет — null, товар из списка не пропадает.
      *
      * @param ActiveQuery $query
      * @param int|null $type_price_id
@@ -243,7 +244,7 @@ class PriceFiltersHandler extends Model
 
             $offers = self::offersPriceSql([$type_price_id]);
             $query->addSelect([
-                'realPrice' => "IF(shopProduct.product_type != 'offers', (currency.course * prices.price), {$offers})",
+                'realPrice' => "IF(shopProduct.product_type != 'offers', (currency.course * prices.price), COALESCE({$offers}, currency.course * prices.price))",
             ]);
         }
 
@@ -261,14 +262,16 @@ class PriceFiltersHandler extends Model
         $types = implode(',', array_map('intval', $typePriceIds)) ?: '0';
         $offers = self::offersPriceSql($typePriceIds);
 
-        return "IF(shopProduct.product_type != 'offers', (
+        $own = "(
             SELECT MIN(NULLIF(ownPrice.price, 0) * ownCurrency.course) FROM shop_product_price ownPrice
             INNER JOIN money_currency ownCurrency ON ownCurrency.code = ownPrice.currency_code
             WHERE ownPrice.product_id = shopProduct.id AND ownPrice.type_price_id IN ({$types})
-        ), {$offers})";
+        )";
+
+        return "IF(shopProduct.product_type != 'offers', {$own}, COALESCE({$offers}, {$own}))";
     }
 
-    /** Самый дешёвый вариант: включённый, с ценой, а если магазин показывает только наличие — ещё и в наличии на складах сайта. Все бесплатны — ноль. */
+    /** Самый дешёвый вариант: включённый, с ценой, а если магазин показывает только наличие — ещё и в наличии на складах сайта. */
     static protected function offersPriceSql(array $typePriceIds)
     {
         $types = implode(',', array_map('intval', $typePriceIds)) ?: '0';
@@ -283,9 +286,9 @@ class PriceFiltersHandler extends Model
         }
 
         return "(
-            SELECT COALESCE(MIN(NULLIF(offerPrice.price, 0) * offerCurrency.course), MIN(offerPrice.price * offerCurrency.course)) FROM shop_product offer
+            SELECT MIN(offerPrice.price * offerCurrency.course) FROM shop_product offer
             INNER JOIN cms_content_element offerElement ON offerElement.id = offer.id AND offerElement.active = 'Y'
-            INNER JOIN shop_product_price offerPrice ON offerPrice.product_id = offer.id AND offerPrice.type_price_id IN ({$types})
+            INNER JOIN shop_product_price offerPrice ON offerPrice.product_id = offer.id AND offerPrice.type_price_id IN ({$types}) AND offerPrice.price > 0
             INNER JOIN money_currency offerCurrency ON offerCurrency.code = offerPrice.currency_code
             WHERE offer.offers_pid = shopProduct.id {$stockSql}
         )";
