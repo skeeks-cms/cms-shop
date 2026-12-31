@@ -20,6 +20,7 @@ use v3project\yii2\productfilter\EavFiltersHandler;
 use v3project\yii2\productfilter\IFiltersHandler;
 use yii\base\Model;
 use yii\data\DataProviderInterface;
+use yii\db\Expression;
 use yii\db\QueryInterface;
 use yii\helpers\ArrayHelper;
 use yii\widgets\ActiveForm;
@@ -178,28 +179,31 @@ class SortFiltersHandler extends Model
      */
     public function applyToQuery(QueryInterface $query)
     {
+        //Номер записи — последним ключом: без него записи с равными значениями база отдаёт на каждой странице в своём порядке.
+        //Те же порядки у блоков товаров: blocks\ProductSource.
+        $id = CmsContentElement::tableName().'.id';
         if ($this->value) {
             switch ($this->value) {
                 case (self::SORT_POPULAR):
                     $query->orderBy([
                         CmsContentElement::tableName(). '.priority' => SORT_ASC,
-                        CmsContentElement::tableName().'.show_counter' => SORT_DESC
+                        CmsContentElement::tableName().'.show_counter' => SORT_DESC,
+                        $id => SORT_DESC,
                     ]);
                     break;
 
                 case (self::SORT_NEW):
-                    $query->orderBy([CmsContentElement::tableName().'.published_at' => SORT_DESC]);
+                    $query->orderBy([CmsContentElement::tableName().'.published_at' => SORT_DESC, $id => SORT_DESC]);
                     break;
 
                 case (self::SORT_NAME_ASC):
-                    $query->orderBy([CmsContentElement::tableName().'.name' => SORT_ASC]);
+                    $query->orderBy([CmsContentElement::tableName().'.name' => SORT_ASC, $id => SORT_ASC]);
                     break;
 
                 case (self::SORT_PRICE_ASC):
                     if ($this->type_price_id) {
                         PriceFiltersHandler::addSelectRealPrice($query, $this->type_price_id);
-                        $query->orderBy(['realPrice' => SORT_ASC]);
-                        
+                        $query->orderBy([new Expression('realPrice IS NULL'), 'realPrice' => SORT_ASC, $id => SORT_DESC]); //без цены — в конце
                     }
 
                     break;
@@ -209,7 +213,7 @@ class SortFiltersHandler extends Model
                     if ($this->type_price_id) {
 
                         PriceFiltersHandler::addSelectRealPrice($query, $this->type_price_id);
-                        $query->orderBy(['realPrice' => SORT_DESC]);
+                        $query->orderBy(['realPrice' => SORT_DESC, $id => SORT_DESC]);
                     }
 
                     break;

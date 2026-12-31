@@ -14,6 +14,7 @@ use common\models\V3pFeature;
 use common\models\V3pFeatureValue;
 use common\models\V3pFtSoption;
 use common\models\V3pProduct;
+use skeeks\cms\shop\models\ShopProduct;
 use skeeks\yii2\queryfilter\IQueryFilterHandler;
 use v3p\aff\models\V3pShopCmsContentElement;
 use v3project\yii2\productfilter\EavFiltersHandler;
@@ -173,60 +174,22 @@ class PriceFiltersHandler extends Model
         }
 
         $query = clone $this->baseQuery;
-        $query->joinWith('shopProduct as shopProduct');
-        $query->joinWith('shopProduct.shopProductPrices as prices');
-        $query->andWhere(['prices.type_price_id' => $this->type_price_id]);
-
-        if (!\Yii::$app->skeeks->site->shopSite->is_show_product_no_price) {
-            $query->andWhere(['>', 'prices.price', 0]);
-        }
-
         $query->orderBy = [];
         $query->groupBy = [];
         $query->with = [];
+        $query->select([]);
 
-        /*$query = ShopCmsContentElement::find();
-        $query->joinWith('shopProduct');
-        $query->joinWith('shopProduct.shopProductPrices as prices');
-        $query->andWhere(['prices.type_price_id' => $this->type_price_id]);
-        $query->andWhere('cms_content_element.id IN ('.$this->cms_content_element_ids.")");*/
-
-        $query->joinWith('shopProduct.shopProductPrices.currency as currency');
-
-        $query->select([
-            'min' => "IF(shopProduct.product_type != 'offers', 
-                           (currency.course * prices.price), 
-                          (
-                                SELECT MIN(p.price) FROM shop_product_price as p 
-                                LEFT JOIN `shop_product` spo ON spo.`id` = p.product_id
-                                
-                                WHERE  
-                                p.`type_price_id` = {$this->type_price_id}
-                                AND spo.offers_pid = cms_content_element.id 
-                            )
-                          )",
-            'max' => "IF(shopProduct.product_type != 'offers', 
-                           (currency.course * prices.price), 
-                          (
-                                SELECT MIN(p.price) FROM shop_product_price as p 
-                                LEFT JOIN `shop_product` spo ON spo.`id` = p.product_id
-                                WHERE  
-                                p.`type_price_id` = {$this->type_price_id}
-                                AND spo.offers_pid = cms_content_element.id 
-                            )
-                          )",
-        ]);
-
-
-        /*$query->select([
-            'min(currency.course * prices.price) as min',
-            'max(currency.course * prices.price) as max',
-        ]);*/
+        //Цена та же, что у фильтра и порядка. Варианты — не отдельные карточки, их цена уже в цене товара.
+        self::addSelectRealPrice($query, $this->type_price_id);
+        $query->andWhere(['!=', 'shopProduct.product_type', ShopProduct::TYPE_OFFER]);
 
         $outerQuery = (new Query())->from(['inner' => $query])->select([
-            'min' => 'min(min)',
-            'max' => 'max(max)',
+            'min' => 'min(realPrice)',
+            'max' => 'max(realPrice)',
         ]);
+        if (!\Yii::$app->skeeks->site->shopSite->is_show_product_no_price) {
+            $outerQuery->andWhere(['>', 'realPrice', 0]);
+        }
         //echo $outerQuery->createCommand()->rawSql;die;
         //echo $query->createCommand()->rawSql;die;
         $data = $outerQuery->createCommand()->queryOne();
@@ -256,6 +219,14 @@ class PriceFiltersHandler extends Model
         return $this->applyToQuery($dataProvider->query);
     }
 
+    /**
+     * Цена товара в валюте сайта — realPrice: одна для фильтра, границ ползунка и порядка. У товара с вариантами это цена самого дешёвого из тех,
+     * что показаны: так же считает карточка (helpers\CheapestOffers). Цены нет — null, товар из списка не пропадает.
+     *
+     * @param ActiveQuery $query
+     * @param int|null $type_price_id
+     * @return ActiveQuery
+     */
     static public function addSelectRealPrice($query, $type_price_id = null)
     {
         if (!$type_price_id) {
@@ -263,45 +234,63 @@ class PriceFiltersHandler extends Model
         }
 
         if (!isset($query->select['realPrice'])) {
-            
-            $quantitySql = '';
-            if (\Yii::$app->skeeks->site->shopSite->is_show_product_only_quantity) {
-                $quantitySql = "AND (`shopStoreProductsInner`.`quantity` > 0)";
-            }
-            
-            /**
-             * @var $query ActiveQuery
-             */
             $query->innerJoinWith('shopProduct as shopProduct');
-            $query->innerJoin(['prices' => 'shop_product_price'], [
+            $query->leftJoin(['prices' => 'shop_product_price'], [
                 'prices.product_id'    => new Expression('shopProduct.id'),
                 'prices.type_price_id' => $type_price_id,
             ]);
-            $query->innerJoin(['currency' => 'money_currency'], ['currency.code' => new Expression('prices.currency_code')]);
+            $query->leftJoin(['currency' => 'money_currency'], ['currency.code' => new Expression('prices.currency_code')]);
 
+            $offers = self::offersPriceSql([$type_price_id]);
             $query->addSelect([
-                'realPrice' => "IF(shopProduct.product_type != 'offers', 
-               (
-                    currency.course * prices.price
-                ), 
-              (
-                    SELECT MIN(p.price) FROM shop_product_price as p 
-                    INNER JOIN `shop_product` spo ON spo.`id` = p.product_id
-                    INNER JOIN `shop_store_product` `shopStoreProductsInner` ON
-                    (
-                        `shopStoreProductsInner`.`shop_product_id` = p.product_id
-                    )
-                    WHERE  
-                    p.`type_price_id` = {$type_price_id} 
-                    AND spo.offers_pid = cms_content_element.id 
-                    {$quantitySql}
-                )
-              )",
+                'realPrice' => "IF(shopProduct.product_type != 'offers', (currency.course * prices.price), {$offers})",
             ]);
         }
 
         return $query;
     }
+
+    /**
+     * Наименьшая цена товара по нескольким типам цен, без скидок. Товар — shopProduct.
+     *
+     * @param int[] $typePriceIds
+     * @return string
+     */
+    static public function lowestPriceSql(array $typePriceIds)
+    {
+        $types = implode(',', array_map('intval', $typePriceIds)) ?: '0';
+        $offers = self::offersPriceSql($typePriceIds);
+
+        return "IF(shopProduct.product_type != 'offers', (
+            SELECT MIN(NULLIF(ownPrice.price, 0) * ownCurrency.course) FROM shop_product_price ownPrice
+            INNER JOIN money_currency ownCurrency ON ownCurrency.code = ownPrice.currency_code
+            WHERE ownPrice.product_id = shopProduct.id AND ownPrice.type_price_id IN ({$types})
+        ), {$offers})";
+    }
+
+    /** Самый дешёвый вариант: включённый, с ценой, а если магазин показывает только наличие — ещё и в наличии на складах сайта. Все бесплатны — ноль. */
+    static protected function offersPriceSql(array $typePriceIds)
+    {
+        $types = implode(',', array_map('intval', $typePriceIds)) ?: '0';
+        $stockSql = '';
+        if ($mode = (int)\Yii::$app->skeeks->site->shopSite->is_show_product_only_quantity) {
+            $stores = ArrayHelper::map(\Yii::$app->shop->stores ?: [], 'id', 'id');
+            if ($mode === 2) {
+                $stores = array_merge($stores, \Yii::$app->shop->getSupplierStoreIds());
+            }
+            $stores = implode(',', array_map('intval', $stores)) ?: '0';
+            $stockSql = "AND EXISTS (SELECT 1 FROM shop_store_product offerStock WHERE offerStock.shop_product_id = offer.id AND offerStock.quantity > 0 AND offerStock.shop_store_id IN ({$stores}))";
+        }
+
+        return "(
+            SELECT COALESCE(MIN(NULLIF(offerPrice.price, 0) * offerCurrency.course), MIN(offerPrice.price * offerCurrency.course)) FROM shop_product offer
+            INNER JOIN cms_content_element offerElement ON offerElement.id = offer.id AND offerElement.active = 'Y'
+            INNER JOIN shop_product_price offerPrice ON offerPrice.product_id = offer.id AND offerPrice.type_price_id IN ({$types})
+            INNER JOIN money_currency offerCurrency ON offerCurrency.code = offerPrice.currency_code
+            WHERE offer.offers_pid = shopProduct.id {$stockSql}
+        )";
+    }
+
     /**
      * @param QueryInterface $activeQuery
      * @return $this

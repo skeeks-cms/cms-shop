@@ -677,8 +677,21 @@ class ShopComponent extends Component implements BootstrapInterface
     public function filterByPriceContentElementQuery(ActiveQuery $activeQuery)
     {
         if (!\Yii::$app->skeeks->site->shopSite->is_show_product_no_price) {
-            $activeQuery->joinWith('shopProduct.shopProductPrices as pricesFilter');
-            $activeQuery->andWhere(['>', '`pricesFilter`.price', 0]);
+            // Подзапросы, а не соединение: цен у товара несколько, и строки размножились бы.
+            // У товара с вариантами своей цены может не быть, покупатель видит цену вариантов.
+            $activeQuery->joinWith('shopProduct as shopProduct');
+            $activeQuery->andWhere([
+                'or',
+                'EXISTS (SELECT 1 FROM `shop_product_price` `ownPrice` WHERE `ownPrice`.`product_id` = `shopProduct`.`id` AND `ownPrice`.`price` > 0)',
+                [
+                    'and',
+                    ['shopProduct.product_type' => ShopProduct::TYPE_OFFERS],
+                    'EXISTS (SELECT 1 FROM `shop_product` `pricedOffer`
+                        INNER JOIN `cms_content_element` `pricedElement` ON `pricedElement`.`id` = `pricedOffer`.`id` AND `pricedElement`.`active` = \'Y\'
+                        INNER JOIN `shop_product_price` `offerPrice` ON `offerPrice`.`product_id` = `pricedOffer`.`id` AND `offerPrice`.`price` > 0
+                        WHERE `pricedOffer`.`offers_pid` = `shopProduct`.`id`)',
+                ],
+            ]);
         }
 
         return $this;
@@ -1358,6 +1371,10 @@ SQL
         $r = new \ReflectionClass($model);
         $className = $r->getShortName();
         $cacheName = "agregateData_".$className."_".$model->id."_".\Yii::$app->id."_".$availableFilter;
+        //Без товаров без цены числа другие
+        if (!\Yii::$app->skeeks->site->shopSite->is_show_product_no_price) {
+            $cacheName .= "_priced";
+        }
 
         //Если это неиндексируемая страница с несколькими фильтрами, то нет смысла считать трудозатратные вещи и кэшировать это
         $isUseCache = false;
