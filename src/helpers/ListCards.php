@@ -116,6 +116,10 @@ class ListCards
         if ($file('products/product-list-item') === null) {
             return ['off' => 'на этом сайте не тема магазина', 'partly' => []];
         }
+        // Магазин обновили, а тему нет: её списки о своих карточках не спрашивают.
+        if (($path = $file('products/product-list')) !== null && !$isOwn($path) && strpos(php_strip_whitespace($path), 'ListCards') === false) {
+            return ['off' => 'установленная тема магазина своих карточек в списках ещё не выводит, обновите skeeks/theme-unify-shop до 2.2.1.39 или новее', 'partly' => []];
+        }
         // Карточка проекта главнее, даже если его список спрашивает о своей.
         $card = [self::PRODUCT => ['products/product-list-item', 'товара'], self::BRAND => ['brands/brand-item', 'бренда'], self::COLLECTION => ['collections/collection-list-item', 'коллекции']][$source] ?? null;
         if ($card && ($path = $file($card[0])) !== null && $isOwn($path)) {
