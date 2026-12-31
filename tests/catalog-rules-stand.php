@@ -16,7 +16,7 @@ $site = $data['sites']['pravila'];
 $server = getenv('CATALOG_RULES_SERVER') ?: '127.0.0.1:8011';
 $root = getenv('CATALOG_RULES_ROOT') ?: '/app/new';
 
-$flush = static fn () => exec('rm -rf '.escapeshellarg($root.'/frontend/runtime/cache'));
+$flush = static fn () => exec('rm -rf '.escapeshellarg($root.'/frontend/runtime/cache').' 2>/dev/null');
 $set = static function (array $values) use ($db, $site, $flush): void {
     $values += ['is_show_product_no_price' => 1, 'is_show_product_only_quantity' => 0, 'is_show_prices' => 1];
     $db->exec('UPDATE shop_site SET '.implode(', ', array_map(static fn ($name, $value) => "$name = ".(int)$value, array_keys($values), $values))." WHERE id = {$site['id']}");
@@ -275,10 +275,10 @@ $test('collection.discount', function () use ($db, $set, $get, $collectionUrl, $
 
 /* Настройку переключили: число, посчитанное при прежней, из кеша не берётся. Проекты со своим шаблоном раздела выводят его в заголовке. */
 $test('set.keep', function () use ($root, $site, $same) {
-    $code = 'putenv("SX_HOST=pravila.localhost"); require "/pb/lib.php"; Yii::$app->set("cache", new yii\caching\ArrayCache); foreach ([1, 0] as $no) { Yii::$app->skeeks->site->shopSite->is_show_product_no_price = $no;'
+    $code = 'require getenv("TEST_APP_ROOT")."/vendor/skeeks/cms/tests/support/web-app.php"; $class = Yii::$app->skeeks->siteClass; Yii::$app->skeeks->site = $class::findOne('.$site['id'].'); Yii::$app->set("cache", new yii\caching\ArrayCache); foreach ([1, 0] as $no) { Yii::$app->skeeks->site->shopSite->is_show_product_no_price = $no;'
         .' $q = skeeks\cms\shop\models\ShopCmsContentElement::find()->cmsSite()->active()->innerJoinWith("shopProduct as shopProduct")->andWhere(["cms_content_element.tree_id" => '.$site['rules'].']); Yii::$app->shop->filterByPriceContentElementQuery($q);'
         .' echo "#", skeeks\cms\shop\components\ShopComponent::getAgregateCategoryData($q, skeeks\cms\models\CmsTree::findOne('.$site['rules'].'), [], 0)["offerCount"]; }';
-    preg_match('~#(\d+)#(\d+)~', (string)shell_exec('SX_ROOT='.escapeshellarg($root).' php -r '.escapeshellarg($code).' 2>&1'), $m);
+    preg_match('~#(\d+)#(\d+)~', (string)shell_exec('ENV=dev TEST_APP_ROOT='.escapeshellarg($root).' php -r '.escapeshellarg($code).' 2>&1'), $m);
     $same([true, true], [($m[1] ?? 0) > 5, ($m[2] ?? 99) < ($m[1] ?? 0)], 'число после переключения настройки: '.json_encode($m));
 });
 
