@@ -41,8 +41,10 @@ class OwnPages
     private static function answerFilters(string $source, ActiveRecord $model): void
     {
         $class = self::pageClass($source);
-        $headers = \Yii::$app->request->headers;
-        if (!$class || !$headers->get('X-Pjax') || explode(' ', (string)$headers->get('X-Pjax-Container'))[0] !== '#'.$class::OWN_PJAX) {
+        $request = \Yii::$app->request;
+        // Подгрузка после фильтров приходит без заголовка X-Pjax, а контейнер называет в адресе: PjaxLazyLoad::requiresPjax()
+        $box = $request->headers->get('X-Pjax') ? $request->headers->get('X-Pjax-Container') : ($request->isAjax ? $request->get('_pjax') : '');
+        if (!$class || !is_string($box) || explode(' ', $box)[0] !== '#'.$class::OWN_PJAX) {
             return;
         }
         if ($page = self::themePage($source, $model)) {
@@ -58,10 +60,8 @@ class OwnPages
             return null;
         }
         $class = self::pageClass($source);
-        $page = new $class($model, \Yii::$app->view);
-        $page->isOwn = true;
 
-        return $page;
+        return $class::own($model, \Yii::$app->view);
     }
 
     /** @return class-string|null RecordPage темы магазина */
