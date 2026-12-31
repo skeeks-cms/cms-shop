@@ -2,6 +2,8 @@
 
 namespace skeeks\cms\shop\helpers;
 
+use skeeks\cms\shop\controllers\BrandController;
+use skeeks\cms\shop\controllers\CollectionController;
 use skeeks\siteblocks\SiteBlocks;
 use yii\base\Theme;
 use yii\db\ActiveRecord;
@@ -32,6 +34,17 @@ class OwnPages
         self::answerFilters($source, $model);
 
         return SiteBlocks::sourcePage($source, $model);
+    }
+
+    /** Бренд или коллекция, чья страница сейчас открыта; null — открыта другая. Выключенная запись — ответ 404, её страницы нет. */
+    public static function opened(string $source): ?ActiveRecord
+    {
+        $class = [self::BRAND => BrandController::class, self::COLLECTION => CollectionController::class][$source];
+        $controller = \Yii::$app->controller;
+
+        $model = $controller instanceof $class && $controller->action && $controller->action->id === 'view' ? $controller->getModel() : null;
+
+        return $model && $model->is_active ? $model : null;
     }
 
     /**

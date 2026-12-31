@@ -34,6 +34,18 @@ abstract class RecordPages implements PageSource
     /** Слова для сообщений: [«бренд», «Бренд», «страницу бренда», «Бренда», «брендов»]. @return string[] */
     abstract protected function words(): array;
 
+    /** Что есть у штатной страницы сверх карточки. @return array<string, Type> */
+    abstract protected function more(): array;
+
+    /** Значения этих полей: каждое считается, только если шаблон его назвал. @return array<string, callable(): mixed> */
+    abstract protected function moreValues(ActiveRecord $record, SourceContext $context, bool $isShown): array;
+
+    /** Чего посетитель и поисковик лишатся без поля: поле => текст совета. @return array<string, string> */
+    abstract protected function moreAdvice(): array;
+
+    /** Подсказки к полям, которых нет. @return array<string, string> */
+    abstract protected function moreHints(): array;
+
     public function partTag(): string
     {
         return RecordPartTag::class;
@@ -48,14 +60,19 @@ abstract class RecordPages implements PageSource
     {
         $card = $this->source()->type(null, $context);
 
-        return Type::object($card->name, fn () => $card->fields() + ['text' => Type::html()->about('Полное описание, очищенное: без блоков, форм и скриптов. Как на штатной странице — часть {% part "text" %}; а поле годится, чтобы спросить, есть ли описание: {% if item.text %}')])
-            ->about($card->title)->hints(['description' => 'Полное описание — {% part "text" %}, краткое — item.intro', 'description_full' => 'Полное описание — {% part "text" %}'] + array_diff_key($card->hints, ['text' => 1]));
+        return Type::object($card->name, fn () => $card->fields() + $this->more() + ['text' => Type::html()->about('Полное описание, очищенное: без блоков, форм и скриптов. Как на штатной странице — часть {% part "text" %}; а поле годится, чтобы спросить, есть ли описание: {% if item.text %}')])
+            ->about($card->title)->hints(['description' => 'Полное описание — {% part "text" %}, краткое — item.intro', 'description_full' => 'Полное описание — {% part "text" %}'] + $this->moreHints() + array_diff_key($card->hints, ['text' => 1] + $this->more()));
     }
 
-    public function pageItem(ActiveRecord $record, SourceContext $context): array
+    public function pageItem(ActiveRecord $record, SourceContext $context, bool $isShown): array
     {
         // Показать запись решил контроллер: у бренда без товаров на этом сайте страница тоже есть, с числом 0.
-        return $this->source()->loadRecords([$record], $context)->items[0] + ['text' => $context->uses('text') ? $context->html($record->description_full) : null];
+        $item = $this->source()->loadRecords([$record], $context)->items[0] + ['text' => $context->uses('text') ? $context->html($record->description_full) : null];
+        foreach ($this->moreValues($record, $context, $isShown) as $name => $value) {
+            $item[$name] = $context->uses($name) ? $value() : null;
+        }
+
+        return $item;
     }
 
     public function pageText(ActiveRecord $record): string
@@ -93,6 +110,12 @@ abstract class RecordPages implements PageSource
         }
         if (!array_filter($check->samples, fn ($sample) => stripos($sample, '<h1') !== false)) {
             $advice[] = new Issue('page.h1', 'На странице не будет заголовка h1, а у штатной он есть: поисковики узнают из него, о чём страница. Поставьте <h1>{{ item.name }}</h1>', 'item');
+        }
+
+        foreach ($this->moreAdvice() as $name => $text) {
+            if (!array_filter($check->uses, fn ($use) => preg_match("~^item\\.$name\\b~", $use))) {
+                $advice[] = new Issue("page.$name", $text, 'item');
+            }
         }
 
         return $advice;
@@ -147,6 +170,16 @@ abstract class RecordPages implements PageSource
     public function recordById(int $id): ?ActiveRecord
     {
         return $this->model()::findOne($id);
+    }
+
+    public function openedRecord(): ?ActiveRecord
+    {
+        return OwnPages::opened($this->code());
+    }
+
+    public function currentId(string $source, ActiveRecord $record): ?int
+    {
+        return $source === $this->code() ? (int)$record->id : null;
     }
 
     private function source(): ReferenceSource

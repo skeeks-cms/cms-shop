@@ -3,6 +3,7 @@
 namespace skeeks\cms\shop\blocks;
 
 use skeeks\cms\shop\components\ShopComponent;
+use skeeks\cms\shop\helpers\OwnPages;
 use skeeks\cms\shop\helpers\ProductCounts;
 use skeeks\cms\shop\models\ShopCmsContentElement;
 use skeeks\siteblocks\BlockError;
@@ -79,9 +80,28 @@ final class ShownProducts
         return [(int)$context->site->id, $contentId, $onlyStock, (int)$settings->is_show_product_no_price, $stores, $suppliers];
     }
 
-    /** Действующий бренд или коллекция по коду, а если такого кода нет — по номеру. */
-    public static function find(string $class, string $ref, string $whose, string $many, string $param): int
+    /** Какой бренд или коллекцию на открытой странице значит current: 0 — связи нет, null — такой страницы не открыто. */
+    public static function opened(string $source, SourceContext $context): ?int
     {
+        if (method_exists($context->page, 'idOf')) {
+            return $context->page->idOf($source);
+        }
+        // Пакет блоков до 1.8.0 этих страниц не различает.
+        $model = OwnPages::opened($source);
+
+        return $model ? (int)$model->id : null;
+    }
+
+    /**
+     * Действующий бренд или коллекция по коду, а если такого кода нет — по номеру.
+     *
+     * @param string|int $ref число — номер, который назвал сам пакет блоков вместо current; 0 — записи нет, и список по ней пустой
+     */
+    public static function find(string $class, string|int $ref, string $whose, string $many, string $param): int
+    {
+        if (is_int($ref)) {
+            return $ref;
+        }
         $rows = (new Query)->select(['id', 'code'])->from($class::tableName())->andWhere(['is_active' => 1])
             ->andWhere(ctype_digit($ref) ? ['or', ['code' => $ref], ['id' => (int)$ref]] : ['code' => $ref])->orderBy(['id' => SORT_ASC])->limit(20)->all(\Yii::$app->db);
         $found = array_values(array_filter($rows, fn ($row) => mb_strtolower((string)$row['code']) === mb_strtolower($ref))) ?: $rows;

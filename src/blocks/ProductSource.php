@@ -72,8 +72,8 @@ final class ProductSource implements SourceInterface, CountedSource, CheckedPara
         return [
             'section' => Param::section('Раздел каталога: код, путь, номер или current — открытый. Не указан — весь магазин'),
             'subsections' => Param::bool('Вместе с подразделами', true),
-            'brand' => Param::code('Бренд: код или номер'),
-            'collection' => Param::code('Коллекция: код или номер'),
+            'brand' => Param::code('Бренд: код, номер или current — открытый, а на странице коллекции — её бренд', ['brand', 'collection']),
+            'collection' => Param::code('Коллекция: код, номер или current — открытая', ['collection']),
             'sort' => Param::enum('Порядок: popular — популярные, new — новые, name — по алфавиту, own — как в каталоге. Не указан — own, а у ids — как перечислены', ['own', 'popular', 'new', 'name']),
             'limit' => Param::int('Сколько вывести, до 60', 12, 60),
         ] + $this->listParams([]);

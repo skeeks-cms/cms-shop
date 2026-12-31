@@ -3,7 +3,6 @@
 namespace skeeks\cms\shop\blocks;
 
 use skeeks\cms\models\CmsCountry;
-use skeeks\cms\shop\controllers\BrandController;
 use skeeks\cms\shop\models\ShopBrand;
 use skeeks\siteblocks\source\SourceContext;
 use yii\db\Query;
@@ -31,11 +30,6 @@ final class BrandLinks extends ReferenceLinks
     protected static function model(): string
     {
         return ShopBrand::class;
-    }
-
-    protected static function controller(): string
-    {
-        return BrandController::class;
     }
 
     protected static function words(): array

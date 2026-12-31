@@ -30,9 +30,6 @@ abstract class ReferenceLinks implements LinkSource
     /** Модель справочника. */
     abstract protected static function model(): string;
 
-    /** Чья это страница: контроллер магазина. */
-    abstract protected static function controller(): string;
-
     /** Слова для ошибок: «Бренда», «брендов», код ошибок. @return string[] */
     abstract protected static function words(): array;
 
@@ -129,10 +126,6 @@ abstract class ReferenceLinks implements LinkSource
 
     public function current(SourceContext $context): ?int
     {
-        $controller = \Yii::$app->controller;
-        $class = static::controller();
-        $model = $controller instanceof $class && $controller->action && $controller->action->id === 'view' ? $controller->getModel() : null;
-
-        return $model && $model->is_active ? (int)$model->id : null;
+        return ShownProducts::opened(static::name(), $context);
     }
 }

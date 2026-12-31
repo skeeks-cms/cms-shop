@@ -14,6 +14,7 @@ use skeeks\cms\models\behaviors\HasStorageFile;
 use skeeks\cms\models\behaviors\traits\HasLogTrait;
 use skeeks\cms\models\CmsCountry;
 use skeeks\cms\models\CmsStorageFile;
+use skeeks\cms\models\CmsTree;
 use skeeks\cms\shop\models\queries\ShopBrandQuery;
 use skeeks\cms\shop\urlRules\UrlRuleBrand;
 use skeeks\modules\cms\money\models\Currency;
@@ -278,6 +279,25 @@ class ShopBrand extends ActiveRecord
     {
         return $this->hasOne(CmsStorageFile::class, ['id' => 'logo_image_id']);
 
+    }
+
+    /** @var CmsTree[]|null */
+    private $_catalogTrees;
+
+    /**
+     * Разделы этого сайта, в которых лежат товары бренда. Помнятся вместе с моделью: на странице бренда их спрашивают и каталог, и ссылки.
+     *
+     * @return CmsTree[]
+     */
+    public function getCatalogTrees()
+    {
+        if ($this->_catalogTrees === null) {
+            $table = ShopCmsContentElement::tableName();
+            $this->_catalogTrees = CmsTree::find()->cmsSite()->andWhere(['id' => ShopCmsContentElement::find()->cmsSite()->active()
+                ->innerJoinWith('shopProduct as shopProduct')->andWhere(['shopProduct.brand_id' => $this->id])->select(["$table.tree_id"])->groupBy(["$table.tree_id"])])->all();
+        }
+
+        return $this->_catalogTrees;
     }
 
     /**

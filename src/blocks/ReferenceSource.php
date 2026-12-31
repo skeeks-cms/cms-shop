@@ -86,7 +86,7 @@ abstract class ReferenceSource implements SourceInterface, CountedSource, Checke
         return [
             'section' => Param::section('Только те, чьи товары есть в этом разделе каталога или его подразделах: код, путь, номер или current — открытый'),
             'ids' => Param::ids('Выбранные вручную: номера через запятую, порядок — как перечислены. Без показанных товаров не выйдут и они', 60),
-            'exclude' => Param::ids('Кроме этих номеров', 60),
+            'exclude' => Param::ids('Кроме этих номеров; current — кроме открытой записи, а у брендов на странице коллекции — кроме её бренда', 60, true),
             'has' => Param::enum($hasTitle, [$has]),
             'min-products' => Param::int('Не меньше стольких показанных товаров. Без единого товара запись не выводится никогда', null, 1000000),
             'sort' => Param::enum($sort, $sorts),
@@ -180,7 +180,8 @@ abstract class ReferenceSource implements SourceInterface, CountedSource, Checke
             $products = array_intersect_key($products, array_flip($params['ids']));
         }
         if (isset($params['exclude'])) {
-            $products = array_diff_key($products, array_flip($params['exclude']));
+            // Исключать на этой странице нечего — список остаётся целым.
+            $products = array_diff_key($products, array_flip(array_map(fn ($id) => $id === 'current' ? (int)ShownProducts::opened($this->words()[0], $context) : $id, $params['exclude'])));
         }
         if (isset($params['section'])) {
             $products = array_intersect_key($products, array_flip($this->inSection($counts, (int)Sections::find($params['section'], (int)$context->site->id)->id)));

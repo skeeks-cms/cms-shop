@@ -27,7 +27,7 @@ final class CollectionSource extends ReferenceSource
 
     public function params(): array
     {
-        return ['brand' => Param::code('Бренд: код или номер')]
+        return ['brand' => Param::code('Бренд: код, номер или current — открытый, а на странице коллекции — её бренд', ['brand', 'collection'])]
             + $this->listParams('Порядок: own — поле «Сортировка», затем название; popular — чаще смотрят; new — новые; name — по алфавиту; products — где больше товаров. Не указан — own, а у ids — как перечислены',
                 ['own', 'popular', 'new', 'name', 'products'], 'image', 'Только коллекции с фото');
     }

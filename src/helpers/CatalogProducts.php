@@ -6,6 +6,7 @@ use skeeks\cms\models\CmsContent;
 use skeeks\cms\shop\blocks\ShownProducts;
 use skeeks\cms\shop\components\ShopComponent;
 use skeeks\cms\shop\models\ShopCmsContentElement;
+use skeeks\cms\shop\queryFilter\AvailabilityFiltersHandler;
 use skeeks\siteblocks\BlockError;
 use skeeks\siteblocks\cache\BlockCache;
 use skeeks\siteblocks\source\SourceContext;
@@ -46,6 +47,27 @@ final class CatalogProducts
         $table = ShopCmsContentElement::tableName();
 
         return $query->andWhere(['or', ["$table.cms_site_id" => \Yii::$app->skeeks->site->id], ["$table.content_id" => $shared]]);
+    }
+
+    /** Все включённые товары страницы коллекции: по ним она узнаёт раздел и характеристики. */
+    public static function ofCollectionPage(int $collectionId): ActiveQuery
+    {
+        return self::ofCollection(ShopCmsContentElement::find()->active()->joinWith([
+            'shopProduct' => static function ($q) {
+                $q->alias('sp')->joinWith(['collections collections'], false);
+            },
+        ], false)->andWhere(['collections.id' => $collectionId]));
+    }
+
+    /** Что из них магазин показывает покупателю: те же отборы, что у списка на странице. Сам запрос не меняется. */
+    public static function shownOfCollection(ActiveQuery $products): ActiveQuery
+    {
+        $query = clone $products;
+        $query->joinWith('shopProduct as shopProduct', false);
+        \Yii::$app->shop->filterBaseContentElementQuery($query);
+        (new AvailabilityFiltersHandler())->applyToQuery($query);
+
+        return $query->groupBy([ShopCmsContentElement::tableName().'.id']);
     }
 
     /** Сколько показано товаров у брендов, коллекций и разделов. Хранятся до десяти минут — ProductCounts. */

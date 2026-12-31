@@ -3,7 +3,6 @@
 namespace skeeks\cms\shop\blocks;
 
 use skeeks\cms\models\CmsCountry;
-use skeeks\cms\shop\controllers\CollectionController;
 use skeeks\cms\shop\models\ShopBrand;
 use skeeks\cms\shop\models\ShopCollection;
 use skeeks\cms\shop\models\ShopCollectionSticker;
@@ -33,11 +32,6 @@ final class CollectionLinks extends ReferenceLinks
     protected static function model(): string
     {
         return ShopCollection::class;
-    }
-
-    protected static function controller(): string
-    {
-        return CollectionController::class;
     }
 
     protected static function words(): array
