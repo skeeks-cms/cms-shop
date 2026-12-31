@@ -132,8 +132,7 @@ abstract class ReferenceSource implements SourceInterface, CountedSource, Checke
     /** Включена ли запись и есть ли у неё товары, решил список темы: бренд без показанных товаров выйдет с числом 0. */
     public function loadRecords(array $models, SourceContext $context): ItemList
     {
-        // Числа — те же, что в блоке: их ключ зависит от настроек магазина, а те ядро помнит часами.
-        $this->isRefreshed = $this->isRefreshed || ProductSignature::refreshSettings();
+        $this->refreshSettings(); // числа — те же, что в блоке
         $ids = array_map(fn ($model) => (int)$model->id, $models);
 
         return $this->listOf($ids, $context, array_combine($ids, $models));
@@ -202,14 +201,19 @@ abstract class ReferenceSource implements SourceInterface, CountedSource, Checke
 
     public function cache(array $params, SourceContext $context): ?CacheRule
     {
-        // Настройки магазина ядро помнит часами: изменённые мимо модели, они разошлись бы с базой.
-        $this->isRefreshed = $this->isRefreshed || ProductSignature::refreshSettings();
+        $this->refreshSettings();
         $key = ShownProducts::key($context);
         if ($key === null) {
             return null;
         }
 
         return new CacheRule([DataTags::schema(), DataTags::tree((int)$context->site->id), DataTags::files(), (new ShopBrand)->getTableCacheTag(), (new ShopCollection)->getTableCacheTag()], md5(serialize($key)));
+    }
+
+    /** Настройки магазина ядро помнит часами: изменённые мимо модели, они разошлись бы с базой. От них зависят и числа товаров. */
+    private function refreshSettings(): void
+    {
+        $this->isRefreshed = $this->isRefreshed || ProductSignature::refreshSettings();
     }
 
     public function prepare(array $params, SourceContext $context): void
