@@ -159,6 +159,10 @@ final class ProductSource implements SourceInterface, CountedSource, CheckedPara
     {
         $uses = array_values(array_filter([...self::CARD, 'image', 'images', 'brand', 'collection', 'props'], fn ($field) => $context->uses($field)));
         $isImage = array_intersect(['image', 'images'], $uses);
+        // В «Связанных» темы бывают товары другого вида содержимого: их свойств источник не знает, а карточка с пустыми местами хуже штатной.
+        if (in_array('props', $uses, true) && array_diff(array_map(fn ($model) => (int)$model->content_id, $models), [ShownProducts::contentId($context)])) {
+            throw new BlockError('list.content', 'Карточка выводит свойства, а в списке есть товар другого вида содержимого');
+        }
 
         return new ItemList($this->rows($models, $uses, (bool)$isImage, $context), array_map(fn ($model) => "content_element:{$model->id}", $models), null, [], $this->covers($models));
     }
