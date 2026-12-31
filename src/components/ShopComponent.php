@@ -677,12 +677,13 @@ class ShopComponent extends Component implements BootstrapInterface
     public function filterByPriceContentElementQuery(ActiveQuery $activeQuery)
     {
         if (!\Yii::$app->skeeks->site->shopSite->is_show_product_no_price) {
-            // Подзапросы, а не соединение: цен у товара несколько, и строки размножились бы.
-            // У товара с вариантами своей цены может не быть, покупатель видит цену вариантов.
+            // У товара с вариантами своей цены может не быть, покупатель видит цену вариантов: их проверяем, только если своей нет — это втрое дороже.
+            // Цен у товара несколько: строки размножаются, запрос группируют по товару. Имя своё: проекты соединяют цены как pricesFilter сами.
             $activeQuery->joinWith('shopProduct as shopProduct');
+            $activeQuery->leftJoin(['ownPriceFilter' => 'shop_product_price'], ['and', 'ownPriceFilter.product_id = shopProduct.id', ['>', 'ownPriceFilter.price', 0]]);
             $activeQuery->andWhere([
                 'or',
-                'EXISTS (SELECT 1 FROM `shop_product_price` `ownPrice` WHERE `ownPrice`.`product_id` = `shopProduct`.`id` AND `ownPrice`.`price` > 0)',
+                ['is not', 'ownPriceFilter.id', null],
                 [
                     'and',
                     ['shopProduct.product_type' => ShopProduct::TYPE_OFFERS],
