@@ -53,6 +53,27 @@ abstract class DeliveryCheckoutModel extends Model
         return true;
     }
 
+    /**
+     * Проверить и привести в порядок данные, присланные покупателем, до сохранения в корзине: ссылки на записи сайта должны быть ему доступны.
+     * Причина отказа — в ошибках модели.
+     *
+     * @return bool
+     */
+    public function prepareBuyerData()
+    {
+        return true;
+    }
+
+    /**
+     * Заказ уже оформлен: стоимость доставки, сохранённая в его данных, согласована и не пересматривается.
+     *
+     * @return bool
+     */
+    protected function isOrderPlaced()
+    {
+        return $this->shopOrder && $this->shopOrder->is_created && !$this->shopOrder->isAttributeChanged('is_created');
+    }
+
     /** Only persisted order data may restore quote metadata. */
     public function loadStoredDeliveryData(array $data)
     {
@@ -79,6 +100,9 @@ abstract class DeliveryCheckoutModel extends Model
     }
 
     /**
+     * Данные доставки для карточки заказа, кабинета, страницы заказа и письма: [ключ => ['label' => …, 'value' => готовая разметка]].
+     * Значения выводятся как есть, введённое покупателем экранирует модель.
+     *
      * @return array
      */
     public function getVisibleAttributes()

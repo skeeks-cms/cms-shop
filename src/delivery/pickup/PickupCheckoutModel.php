@@ -14,6 +14,7 @@ use skeeks\cms\shop\models\ShopOrder;
 use skeeks\cms\shop\models\ShopStore;
 use skeeks\yii2\config\DynamicConfigModel;
 use yii\helpers\ArrayHelper;
+use yii\helpers\Html;
 
 /**
  *
@@ -37,7 +38,7 @@ class PickupCheckoutModel extends DeliveryCheckoutModel
         return ArrayHelper::merge(parent::rules(), [
             [['shop_store_id'], 'required', 'message' => 'Выберите пункт выдачи заказа.'],
             [['shop_store_id'], 'integer'],
-            [['price'], 'number'],
+            [['shop_store_id'], 'validateStore'],
         ]);
     }
 
@@ -46,6 +47,39 @@ class PickupCheckoutModel extends DeliveryCheckoutModel
         return ArrayHelper::merge(parent::attributeLabels(), [
             'shop_store_id' => "Пункты выдачи",
         ]);
+    }
+
+    /**
+     * Пункт выдачи работает и принадлежит этому сайту.
+     */
+    public function validateStore($attribute)
+    {
+        if (!ShopStore::find()->cmsSite()->active()->andWhere([ShopStore::tableName().'.id' => (int)$this->$attribute])->exists()) {
+            $this->addError($attribute, 'Этот пункт выдачи сейчас недоступен. Выберите другой.');
+        }
+    }
+
+    public function prepareBuyerData()
+    {
+        return !$this->shop_store_id || $this->validate(['shop_store_id']);
+    }
+
+    /**
+     * Стоимость доставки считает магазин. Цена из данных доставки действует только у оформленного заказа: в корзине её не читают и не хранят.
+     */
+    public function loadStoredDeliveryData(array $data)
+    {
+        parent::loadStoredDeliveryData($data);
+        $this->price = $this->isOrderPlaced() && isset($data['price']) ? $data['price'] : null;
+    }
+
+    public function getStoredDeliveryData()
+    {
+        $data = parent::getStoredDeliveryData();
+        if (!$this->isOrderPlaced()) {
+            unset($data['price']);
+        }
+        return $data;
     }
 
     /**
@@ -99,7 +133,7 @@ class PickupCheckoutModel extends DeliveryCheckoutModel
 
         if ($shopStore) {
             $result['shop_store_id'] = [
-                'value' => $shopStore ? $shopStore->address : "Пункт удален",
+                'value' => Html::encode($shopStore->address),
                 'label' => 'Пункт выдачи'
             ];
         }

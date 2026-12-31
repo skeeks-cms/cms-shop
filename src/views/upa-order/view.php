@@ -184,7 +184,7 @@ JS
                             <div class="col-3"><?php echo $model->getAttributeLabel($attribute); ?>
                             </div>
                             <div class="col-9">
-                                <?php echo $model->getAttribute($attribute); ?>
+                                <?php echo \yii\helpers\Html::encode($model->getAttribute($attribute)); ?>
                             </div>
                         </div>
                     <?php endforeach; ?>
@@ -210,7 +210,7 @@ JS
                             <div class="col-3"><?php echo $model->getAttributeLabel($attribute); ?>
                             </div>
                             <div class="col-9">
-                                <?php echo $model->getAttribute($attribute); ?>
+                                <?php echo \yii\helpers\Html::encode($model->getAttribute($attribute)); ?>
                             </div>
                         </div>
                     <?php endforeach; ?>
@@ -265,7 +265,7 @@ JS
                             <div class="col-3">Адрес
                             </div>
                             <div class="col-9">
-                                <?php echo $model->delivery_address; ?>
+                                <?php echo \yii\helpers\Html::encode($model->delivery_address); ?>
                             </div>
                         </div>
                         <?php if ($model->delivery_entrance) : ?>
@@ -273,7 +273,7 @@ JS
                                 <div class="col-3">Подъезд
                                 </div>
                                 <div class="col-9">
-                                    <?php echo $model->delivery_entrance; ?>
+                                    <?php echo \yii\helpers\Html::encode($model->delivery_entrance); ?>
                                 </div>
                             </div>
                         <?php endif; ?>
@@ -282,7 +282,7 @@ JS
                                 <div class="col-3">Этаж
                                 </div>
                                 <div class="col-9">
-                                    <?php echo $model->delivery_floor; ?>
+                                    <?php echo \yii\helpers\Html::encode($model->delivery_floor); ?>
                                 </div>
                             </div>
                         <?php endif; ?>
@@ -291,7 +291,7 @@ JS
                                 <div class="col-3">Номер квартиры
                                 </div>
                                 <div class="col-9">
-                                    <?php echo $model->delivery_apartment_number; ?>
+                                    <?php echo \yii\helpers\Html::encode($model->delivery_apartment_number); ?>
                                 </div>
                             </div>
                         <?php endif; ?>
@@ -300,7 +300,7 @@ JS
                                 <div class="col-3">Коментарий
                                 </div>
                                 <div class="col-9">
-                                    <?php echo $model->delivery_comment; ?>
+                                    <?php echo \yii\helpers\Html::encode($model->delivery_comment); ?>
                                 </div>
                             </div>
                         <?php endif; ?>
@@ -327,7 +327,7 @@ JS
             </div>
             <div class="sx-data">
                 <div class="g-brd-primary" style="background: #fafafa; border-left: 5px solid; padding: 20px; 10px;">
-                    <?php echo $model->comment; ?>
+                    <?php echo \yii\helpers\Html::encode($model->comment); ?>
                 </div>
             </div>
         </div>

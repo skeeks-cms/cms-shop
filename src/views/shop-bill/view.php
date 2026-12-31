@@ -23,8 +23,17 @@ CSS
             </h1>
             <div class="sx-data" style="margin-bottom: 15px;">
 
-                <?php if($model->cmsUser) : ?>
-                    <p>Клиент: <b><?= $model->cmsUser->shortDisplayName; ?></b></p>
+                <?php
+                // Счёт заказа открывают по ссылке без входа: в нём имя из самого заказа, а не из кабинета покупателя.
+                $order = $model->shopOrder;
+                if ($order && !$order->isCustomerVisible()) {
+                    $clientName = trim($order->contact_last_name.' '.$order->contact_first_name);
+                } else {
+                    $clientName = $model->cmsUser ? $model->cmsUser->shortDisplayName : '';
+                }
+                ?>
+                <?php if($clientName) : ?>
+                    <p>Клиент: <b><?= \yii\helpers\Html::encode($clientName); ?></b></p>
                 <?php endif; ?>
 
                 <?php if($model->billCompanyName) : ?>
