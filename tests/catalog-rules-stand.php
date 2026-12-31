@@ -50,8 +50,9 @@ $number = static fn (string $html, string $word = 'товар'): ?int => preg_ma
 $filter = static fn (array $values): string => 'f='.rawurlencode(base64_encode(json_encode($values)));
 $slider = static fn (string $html): ?array => preg_match('~id="sx-filter-price".*?data-min="([\d.]+)".*?data-max="([\d.]+)"~s', $html, $m) ? [(float)$m[1], (float)$m[2]] : null;
 $row = static fn (string $html, string $label): ?string => preg_match('~'.preg_quote($label).'\s*</span>\s*<span class="sx-properties--value">\s*(.*?)\s*</span>~su', $html, $m) ? trim(strip_tags($m[1])) : null;
-$pjaxOf = static function (string $url) use ($get): string {
-    return preg_match('~<div id="([\w-]+)"[^>]*data-pjax-container~', $get($url)[1], $m) ? $m[1] : '';
+/** Номер догружаемой части страницы: последняя из них — список с фильтрами. */
+$pjaxOf = static function (string $url, string $host = 'pravila') use ($get): string {
+    return preg_match_all('~<div id="([\w-]+)"[^>]*data-pjax-container~', $get($url, '', $host)[1], $m) ? end($m[1]) : '';
 };
 $brandUrl = static fn (string $code): string => "/pravila-$code-b".$data['brands'][$code];
 $collectionUrl = static fn (string $code): string => "/pravila-$code-c".$data['collections'][$code];
@@ -137,14 +138,15 @@ $test('set.brand', function () use ($combos, $apply, $shown, $groups, $get, $lis
         }
     }
 });
-$test('set.collection', function () use ($combos, $apply, $shown, $inCollection, $get, $list, $names, $sorted, $row, $same, $collectionUrl) {
+$test('set.collection', function () use ($combos, $apply, $shown, $inCollection, $get, $list, $names, $sorted, $row, $same, $collectionUrl, $pjaxOf) {
     foreach ($combos as $combo) {
         $what = $apply($combo);
         $want = $sorted(array_values(array_intersect($inCollection, $shown($combo[0], $combo[1]))));
         $url = $collectionUrl('main');
         [$code, $html] = $get($url);
         $same([200, count($want).' шт.'], [$code, $row($html, 'Всего товаров')], $what.'«Всего товаров» коллекции');
-        $same($want, $sorted($names($list($get($url, 'PjaxLazyLoad0')[1]))), $what.'список коллекции');
+        $same($want, $sorted($names($list($html))), $what.'список коллекции до догрузки фильтров');
+        $same($want, $sorted($names($list($get($url, $pjaxOf($url))[1]))), $what.'список коллекции');
     }
 });
 /* Поиск от наличия не зависит: переключателя «Все товары» в нём нет, а закончившийся товар покупатель должен найти. */
@@ -157,14 +159,15 @@ $test('search.stock', function () use ($set, $get, $list, $names, $same) {
 });
 
 /* 8. Товары других сайтов: только у вида содержимого с «Показывать элементы на всех сайтах?», и каждая ссылка открывается. */
-$test('collection.sites', function () use ($db, $data, $get, $list, $names, $sorted, $row, $same, $collectionUrl, $flush, $inCollection) {
+$test('collection.sites', function () use ($db, $data, $get, $list, $names, $sorted, $row, $same, $collectionUrl, $pjaxOf, $flush, $inCollection) {
     $was = (int)$db->query("SELECT is_show_on_all_sites FROM cms_content WHERE id = {$data['content']}")->fetchColumn();
-    $check = static function (string $host, array $want, string $what) use ($get, $list, $names, $sorted, $row, $same, $collectionUrl, $flush) {
+    $check = static function (string $host, array $want, string $what) use ($get, $list, $names, $sorted, $row, $same, $collectionUrl, $pjaxOf, $flush) {
         $flush();
         $url = $collectionUrl('main');
-        $html = $get($url, 'PjaxLazyLoad0', $host)[1];
-        $same($sorted($want), $sorted($names($list($html))), "$what: список");
-        $same(count($want).' шт.', $row($get($url, '', $host)[1], 'Всего товаров'), "$what: «Всего товаров»");
+        $first = $get($url, '', $host)[1];
+        $html = $get($url, $pjaxOf($url, $host), $host)[1];
+        $same([$sorted($want), $sorted($want)], [$sorted($names($list($first))), $sorted($names($list($html)))], "$what: список до догрузки фильтров и после");
+        $same(count($want).' шт.', $row($first, 'Всего товаров'), "$what: «Всего товаров»");
         preg_match_all('~sx-product-card-wrapper[^"]*" data-key.*?<a href="([^"]+)"~s', $html, $m);
         $same(count($want), count($m[1]), "$what: ссылок");
         foreach ($m[1] as $link) {
