@@ -137,14 +137,60 @@ $test('set.brand', function () use ($combos, $apply, $shown, $groups, $get, $lis
         }
     }
 });
-$test('set.collection', function () use ($combos, $apply, $shown, $inCollection, $get, $list, $names, $sorted, $row, $same, $collectionUrl, $pjaxOf) {
+$test('set.collection', function () use ($combos, $apply, $shown, $inCollection, $get, $list, $names, $sorted, $row, $same, $collectionUrl) {
     foreach ($combos as $combo) {
         $what = $apply($combo);
         $want = $sorted(array_values(array_intersect($inCollection, $shown($combo[0], $combo[1]))));
         $url = $collectionUrl('main');
         [$code, $html] = $get($url);
         $same([200, count($want).' шт.'], [$code, $row($html, 'Всего товаров')], $what.'«Всего товаров» коллекции');
-        $same($want, $sorted($names($list($get($url, $pjaxOf($url))[1]))), $what.'список коллекции');
+        $same($want, $sorted($names($list($get($url, 'PjaxLazyLoad0')[1]))), $what.'список коллекции');
+    }
+});
+/* Поиск от наличия не зависит: переключателя «Все товары» в нём нет, а закончившийся товар покупатель должен найти. */
+$test('search.stock', function () use ($set, $get, $list, $names, $same) {
+    $find = static fn (string $text) => $names($list($get('/~search?q='.rawurlencode($text), 'sx-search-result-lazy')[1]));
+    foreach ([0, 1, 2] as $stock) {
+        $set(['is_show_product_no_price' => 0, 'is_show_product_only_quantity' => $stock]);
+        $same([['out'], ['out'], []], [$find('Закончился'), $find('PRAVILA-77'), $find('Без строки цены')], "наличие $stock: закончившийся по названию и по артикулу, товар без цены");
+    }
+});
+
+/* 8. Товары других сайтов: только у вида содержимого с «Показывать элементы на всех сайтах?», и каждая ссылка открывается. */
+$test('collection.sites', function () use ($db, $data, $get, $list, $names, $sorted, $row, $same, $collectionUrl, $flush, $inCollection) {
+    $was = (int)$db->query("SELECT is_show_on_all_sites FROM cms_content WHERE id = {$data['content']}")->fetchColumn();
+    $check = static function (string $host, array $want, string $what) use ($get, $list, $names, $sorted, $row, $same, $collectionUrl, $flush) {
+        $flush();
+        $url = $collectionUrl('main');
+        $html = $get($url, 'PjaxLazyLoad0', $host)[1];
+        $same($sorted($want), $sorted($names($list($html))), "$what: список");
+        $same(count($want).' шт.', $row($get($url, '', $host)[1], 'Всего товаров'), "$what: «Всего товаров»");
+        preg_match_all('~sx-product-card-wrapper[^"]*" data-key.*?<a href="([^"]+)"~s', $html, $m);
+        $same(count($want), count($m[1]), "$what: ссылок");
+        foreach ($m[1] as $link) {
+            $to = parse_url($link, PHP_URL_HOST) ?: "$host.localhost";
+            $same(200, $get(parse_url($link, PHP_URL_PATH), '', substr($to, 0, -10))[0], "$what: открывается $link");
+        }
+    };
+    try {
+        $db->exec("UPDATE cms_content SET is_show_on_all_sites = 0 WHERE id = {$data['content']}");
+        $check('pravila', $inCollection, 'выключено, первый сайт');
+        $check('pravila2', ['alien'], 'выключено, соседний сайт');
+        $db->exec("UPDATE cms_content SET is_show_on_all_sites = 1 WHERE id = {$data['content']}");
+        $check('pravila', [...$inCollection, 'alien'], 'включено, первый сайт');
+        $check('pravila2', [...$inCollection, 'alien'], 'включено, соседний сайт');
+        // Общий показ разрешён другому виду содержимого, а не товарам.
+        $db->exec("UPDATE cms_content SET is_show_on_all_sites = 0 WHERE id = {$data['content']}");
+        $other = (int)$db->query("SELECT id FROM cms_content WHERE id <> {$data['content']} AND is_show_on_all_sites = 0 ORDER BY id LIMIT 1")->fetchColumn();
+        $db->exec("UPDATE cms_content SET is_show_on_all_sites = 1 WHERE id = $other");
+        try {
+            $check('pravila', $inCollection, 'включено у другого вида');
+        } finally {
+            $db->exec("UPDATE cms_content SET is_show_on_all_sites = 0 WHERE id = $other");
+        }
+    } finally {
+        $db->exec("UPDATE cms_content SET is_show_on_all_sites = $was WHERE id = {$data['content']}");
+        $flush();
     }
 });
 $test('set.search', function () use ($combos, $apply, $shown, $get, $list, $names, $sorted, $same) {

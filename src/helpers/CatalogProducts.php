@@ -2,6 +2,7 @@
 
 namespace skeeks\cms\shop\helpers;
 
+use skeeks\cms\models\CmsContent;
 use skeeks\cms\shop\blocks\ShownProducts;
 use skeeks\cms\shop\components\ShopComponent;
 use skeeks\cms\shop\models\ShopCmsContentElement;
@@ -29,6 +30,22 @@ final class CatalogProducts
 
         // Соединения со складами размножают строки.
         return $query->groupBy([ShopCmsContentElement::tableName().'.id']);
+    }
+
+    /**
+     * Чьи товары показывает страница коллекции: этого сайта, а если у вида содержимого включено «Показывать элементы на всех сайтах?» — ещё и других сайтов,
+     * но только этого вида. Карточку чужого товара сайт открывает по той же настройке: без неё ответ 404 (ContentElementController).
+     * Раздел, бренд, поиск, блоки и числа counts() от настройки не зависят: там всегда товары одного сайта.
+     */
+    public static function ofCollection(ActiveQuery $query): ActiveQuery
+    {
+        $shared = CmsContent::find()->select(['id'])->andWhere(['is_show_on_all_sites' => 1])->column();
+        if (!$shared) {
+            return $query->cmsSite();
+        }
+        $table = ShopCmsContentElement::tableName();
+
+        return $query->andWhere(['or', ["$table.cms_site_id" => \Yii::$app->skeeks->site->id], ["$table.content_id" => $shared]]);
     }
 
     /** Сколько показано товаров у брендов, коллекций и разделов. Хранятся до десяти минут — ProductCounts. */

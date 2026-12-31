@@ -95,6 +95,7 @@ return static function (PDO $db): array {
     $p['dear'] = $product('pravila', 'rules', 'Дорогой', $rub(9000), 5, ['brand' => 'alfa', 'country' => 'CN', 'collections' => ['main'], 'views' => 9]);
     $p['cheap'] = $product('pravila', 'rules', 'Дешёвый', $rub(700), 5, ['brand' => 'alfa', 'country' => 'CN', 'collections' => ['main'], 'views' => 8]);
     $p['out'] = $product('pravila', 'rules', 'Закончился', $rub(300), 0, ['brand' => 'alfa', 'country' => 'CN', 'collections' => ['main'], 'views' => 7]);
+    $db->exec("UPDATE shop_product SET brand_sku = 'PRAVILA-77' WHERE id = {$p['out']}");
     $p['zero'] = $product('pravila', 'rules', 'Нулевая цена', $rub(0), 5, ['brand' => 'alfa', 'collections' => ['main'], 'views' => 6]);
     $p['none'] = $product('pravila', 'rules', 'Без строки цены', null, 5, ['brand' => 'epsilon', 'collections' => ['main'], 'views' => 5]);
     $p['usd'] = $product('pravila', 'rules', 'За доллары', [20, 'USD'], 5, ['brand' => 'beta', 'collections' => ['usd'], 'views' => 4]);
@@ -102,7 +103,7 @@ return static function (PDO $db): array {
     $p['varUsd'] = $variants('Варианты в долларах', [[150, 'USD'], [100, 'USD']], ['brand' => 'beta', 'collections' => ['usd'], 'views' => 2]);
     $p['varNone'] = $variants('Варианты без цены', [null, null], ['brand' => 'epsilon', 'views' => 1]);
     // Самый дешёвый вариант закончился: при показе только наличия цена — от другого.
-    $p['varOut'] = $variants('Варианты, дешёвый закончился', [$rub(100), $rub(3300)], ['brand' => 'beta', 'stock' => [0, 5]]);
+    $p['varOut'] = $variants('Варианты, дешёвого нет', [$rub(100), $rub(3300)], ['brand' => 'beta', 'stock' => [0, 5]]);
     // Приманки: выключенный вариант дешевле всех, бесплатный — без цены, закончившийся лежит на складе соседнего магазина.
     $db->exec("UPDATE cms_content_element SET active = 'N' WHERE id = ".$product('pravila', 'rules', 'Варианты в рублях, выключенный', $rub(60), 5, ['type' => 'offer', 'parent' => $p['varRub']]));
     $product('pravila', 'rules', 'Варианты в рублях, бесплатный', $rub(0), 5, ['type' => 'offer', 'parent' => $p['varRub']]);
@@ -118,5 +119,5 @@ return static function (PDO $db): array {
     }
     $db->exec('SET FOREIGN_KEY_CHECKS = 1');
 
-    return ['sites' => $sites, 'p' => $p, 'equal' => $equal, 'brands' => $brands, 'collections' => $collections, 'course' => $course];
+    return ['content' => $content, 'sites' => $sites, 'p' => $p, 'equal' => $equal, 'brands' => $brands, 'collections' => $collections, 'course' => $course];
 };
