@@ -29,6 +29,7 @@ use yii\filters\VerbFilter;
 use yii\helpers\ArrayHelper;
 use yii\helpers\Html;
 use yii\helpers\Json;
+use yii\mutex\MysqlMutex;
 
 /**
  * Class CartController
@@ -134,6 +135,9 @@ class CartController extends Controller
         $rr = new RequestResponse();
 
         if ($rr->isRequestAjaxPost()) {
+            $contacts = (array)\Yii::$app->request->post('contacts', []);
+            $cart = \Yii::$app->shop->shopUser->shopOrder;
+            $this->lockBuyer(array_key_exists('contact_phone', $contacts) ? $contacts['contact_phone'] : ($cart ? $cart->contact_phone : null));
             $t = \Yii::$app->db->beginTransaction();
 
             try {
@@ -225,32 +229,7 @@ class CartController extends Controller
 
 
                 if (!$order->cms_user_id) {
-                    //Нужно создать пользователя
-                    $cmsUser = null;
-                    if ($order->contact_phone) {
-                        //Если пользователь найден по телефону, то привязычваем заказа к нему
-                        $cmsUser = CmsUser::find()->cmsSite()->phone($order->contact_phone)->one();
-                    }
-
-                    //Если пользователь не найден по телефону пробуем найти по еmail
-                    if ($cmsUser === null && $order->contact_email) {
-                        $cmsUser = CmsUser::find()->cmsSite()->email($order->contact_email)->one();
-                    }
-
-
-                    
-                    if (!$cmsUser) {
-                        $cmsUser = new CmsUser();
-                        $cmsUser->phone = $order->contact_phone;
-                        $cmsUser->email = $order->contact_email;
-                        $cmsUser->first_name = $order->contact_first_name;
-                        $cmsUser->last_name = $order->contact_last_name;
-                        
-                        if (!$cmsUser->save()) {
-                            throw new Exception(print_r($cmsUser->errors, true));
-                        }
-                    }
-                    
+                    $cmsUser = $this->findOrCreateCmsUserByOrder($order);
                     $order->cms_user_id = $cmsUser->id;
                 }
                 
@@ -258,27 +237,11 @@ class CartController extends Controller
                 //Если указаны данные получателя, то нужно создать поьлзователя
                 if ($order->hasReceiver) {
                     if (!$order->receiver_cms_user_id) {
-                        $receiverCmsUser = null;
-                        
-                        if ($order->receiver_phone) {
-                            $receiverCmsUser = CmsUser::find()->cmsSite()->phone($order->receiver_phone)->one();
-                        }
-                        if ($order->contact_email) {
-                            $receiverCmsUser = CmsUser::find()->cmsSite()->email($order->receiver_email)->one();
-                        }
-                        
+                        $receiverCmsUser = $this->findCustomer($order->receiver_phone, $order->receiver_email);
                         if (!$receiverCmsUser) {
-                            $receiverCmsUser = new CmsUser();
-                            $receiverCmsUser->phone = $order->receiver_phone;
-                            $receiverCmsUser->email = $order->receiver_email;
-                            $receiverCmsUser->first_name = $order->receiver_first_name;
-                            $receiverCmsUser->last_name = $order->receiver_last_name;
-                            
-                            if (!$receiverCmsUser->save()) {
-                                throw new Exception(print_r($receiverCmsUser->errors, true));
-                            }
+                            $receiverCmsUser = $this->createCustomer($order->receiver_phone, $order->receiver_email, $order->receiver_first_name, $order->receiver_last_name);
                         }
-                        
+
                         $order->receiver_cms_user_id = $receiverCmsUser->id;
                         
                     }
@@ -307,10 +270,7 @@ class CartController extends Controller
                 
                 $t->commit();
                 
-                if (\Yii::$app->user->isGuest) {
-                    //Автоматически авторизовать пользователя
-                    \Yii::$app->user->login($order->cmsUser, 3600 * 24 * 365 * 5);
-                }
+                $this->loginCreatedBuyer($order);
                 
                 /*$order->shopCart->shop_order_id = null;
                 $order->shopCart->save();*/
@@ -332,6 +292,7 @@ class CartController extends Controller
         $rr = new RequestResponse();
 
         if ($rr->isRequestAjaxPost()) {
+            $this->lockBuyer(\Yii::$app->request->post('phone'));
             $t = \Yii::$app->db->beginTransaction();
 
             try {
@@ -402,9 +363,7 @@ class CartController extends Controller
 
                 $t->commit();
 
-                if (\Yii::$app->user->isGuest) {
-                    \Yii::$app->user->login($order->cmsUser, 3600 * 24 * 365 * 5);
-                }
+                $this->loginCreatedBuyer($order);
             } catch (\Exception $exception) {
                 $t->rollBack();
 
@@ -1101,6 +1060,78 @@ class CartController extends Controller
         return $quantity;
     }
 
+    /**
+     * Покупатель, созданный этим запросом. Ставится только там, где он создан (findOrCreateCmsUserByOrder()).
+     *
+     * @var int|null
+     */
+    private $_createdBuyerId = null;
+
+    /**
+     * После заказа гость сразу входит в кабинет, только если покупатель создан этим же заказом.
+     * Найденный покупатель входит обычным способом. Вызывать после сохранения транзакции.
+     */
+    protected function loginCreatedBuyer(ShopOrder $order)
+    {
+        if (\Yii::$app->user->isGuest && $this->_createdBuyerId && $this->_createdBuyerId === (int)$order->cms_user_id && $order->cmsUser) {
+            \Yii::$app->user->login($order->cmsUser, 3600 * 24 * 365 * 5);
+        }
+    }
+
+    /**
+     * Два одновременных заказа с одним телефоном идут по очереди: второй увидит покупателя, которого создал первый.
+     * Вызывать до начала транзакции, иначе второй заказ читает базу такой, какой она была до первого. Блокировка снимается в конце запроса.
+     */
+    protected function lockBuyer($phone)
+    {
+        $digits = is_scalar($phone) ? substr((string)preg_replace('/\D+/', '', (string)$phone), -10) : '';
+        if ($digits === '' || !\Yii::$app->user->isGuest || \Yii::$app->db->driverName !== 'mysql') {
+            return;
+        }
+        $mutex = new MysqlMutex(['db' => \Yii::$app->db]);
+        $mutex->acquire('sx-shop-buyer-'.md5(\Yii::$app->skeeks->site->id.':'.$digits), 10);
+    }
+
+    /**
+     * Покупатель этого сайта по телефону, затем по email. Его данные заказ не меняет.
+     *
+     * @return CmsUser|null
+     */
+    protected function findCustomer($phone, $email)
+    {
+        $cmsUser = $phone ? CmsUser::find()->cmsSite()->phone($phone)->one() : null;
+        if (!$cmsUser && $email) {
+            $cmsUser = CmsUser::find()->cmsSite()->email($email)->one();
+        }
+
+        return $cmsUser;
+    }
+
+    /**
+     * @return CmsUser
+     * @throws UserException
+     */
+    protected function createCustomer($phone, $email, $firstName, $lastName)
+    {
+        $cmsUser = new CmsUser();
+        $cmsUser->phone = (string)$phone;
+        $cmsUser->email = (string)$email;
+        $cmsUser->first_name = $firstName;
+        $cmsUser->last_name = $lastName;
+
+        try {
+            $isSaved = $cmsUser->save();
+        } catch (\Exception $e) {
+            \Yii::error('Покупатель не создан: '.$e->getMessage(), self::class);
+            throw new UserException('Не удалось оформить заказ. Попробуйте ещё раз.');
+        }
+        if (!$isSaved) {
+            throw new UserException($this->getModelErrorMessage($cmsUser));
+        }
+
+        return $cmsUser;
+    }
+
     protected function findOrCreateCmsUserByOrder(ShopOrder $order)
     {
         if ($order->cms_user_id) {
@@ -1113,25 +1144,10 @@ class CartController extends Controller
             return $cmsUser;
         }
 
-        $cmsUser = null;
-        if ($order->contact_phone) {
-            $cmsUser = CmsUser::find()->cmsSite()->phone($order->contact_phone)->one();
-        }
-
-        if ($cmsUser === null && $order->contact_email) {
-            $cmsUser = CmsUser::find()->cmsSite()->email($order->contact_email)->one();
-        }
-
+        $cmsUser = $this->findCustomer($order->contact_phone, $order->contact_email);
         if (!$cmsUser) {
-            $cmsUser = new CmsUser();
-            $cmsUser->phone = $order->contact_phone;
-            $cmsUser->email = $order->contact_email;
-            $cmsUser->first_name = $order->contact_first_name;
-            $cmsUser->last_name = $order->contact_last_name;
-
-            if (!$cmsUser->save()) {
-                throw new Exception($this->getModelErrorMessage($cmsUser));
-            }
+            $cmsUser = $this->createCustomer($order->contact_phone, $order->contact_email, $order->contact_first_name, $order->contact_last_name);
+            $this->_createdBuyerId = (int)$cmsUser->id;
         }
 
         return $cmsUser;

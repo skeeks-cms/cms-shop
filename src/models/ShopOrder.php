@@ -1495,8 +1495,14 @@ class ShopOrder extends ActiveRecord
 
         $userData = [];
         // Пустую связь Yii спрашивает у базы тоже, а эти данные уходят на каждую страницу магазина.
-        if ($this->cms_user_id && $this->cmsUser) {
-            $userData = $this->cmsUser->toArray([], (new CmsUser())->extraFields());
+        if ($this->isCustomerVisible()) {
+            if ($this->cms_user_id && $this->cmsUser) {
+                $userData = $this->cmsUser->toArray([], (new CmsUser())->extraFields());
+                unset($userData['auth_key'], $userData['password_hash'], $userData['password_reset_token']);
+            }
+        } else {
+            $result['cms_user_id'] = null;
+            $result['receiver_cms_user_id'] = null;
         }
         $result['cmsUser'] = $userData;
 
@@ -1589,6 +1595,21 @@ class ShopOrder extends ActiveRecord
 
         return $result;
     }
+    /**
+     * Данные покупателя из базы видит он сам и сотрудник в кассе или админке. Остальным, в том числе гостю,
+     * который открыл заказ по ссылке, достаточно контактов, записанных в самом заказе.
+     *
+     * @return bool
+     */
+    public function isCustomerVisible()
+    {
+        if (\Yii::$app instanceof \yii\console\Application || \Yii::$app->controller instanceof \skeeks\cms\backend\BackendController) {
+            return true;
+        }
+
+        return !\Yii::$app->user->isGuest && (int)$this->cms_user_id === (int)\Yii::$app->user->id;
+    }
+
     /**
      * @return array
      */
