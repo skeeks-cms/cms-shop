@@ -20,7 +20,7 @@ use yii\db\Query;
 final class ListSummary
 {
     /** Обычно хватает первого товара; дальше порции растут. */
-    const FIRST = 2;
+    const FIRST = 1;
     const PORTION = 40;
 
     /** @var int */

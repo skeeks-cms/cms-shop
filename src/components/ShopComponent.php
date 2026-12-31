@@ -1404,7 +1404,7 @@ SQL
             $select = [
                 \skeeks\cms\models\CmsContentElement::tableName().".id",
             ];
-            if (isset($q0->select['realPrice'])) {
+            if ($q0->having && isset($q0->select['realPrice'])) {
                 $realPrice = $q0->select['realPrice'];
                 $select['realPrice'] = $realPrice;
             }
