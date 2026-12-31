@@ -227,7 +227,8 @@ abstract class ReferenceSource implements SourceInterface, CountedSource, Checke
 
     public function signature(array $ids, array $params, SourceContext $context): ?string
     {
-        return md5(serialize([$this->directory($params), $ids, $ids ? $this->content($ids, $context) : []]));
+        // У списка темы параметров нет: состав и порядок решила она, и сверять весь справочник незачем.
+        return md5(serialize([$params ? $this->directory($params) : '', $ids, $ids ? $this->content($ids, $context) : []]));
     }
 
     private static function sort(array $params): ?string
