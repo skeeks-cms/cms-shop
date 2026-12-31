@@ -627,6 +627,7 @@ return [
             ],
             'parts' => ['shop' => \skeeks\cms\shop\blocks\HeaderParts::class],
             'sectionLists' => \skeeks\cms\shop\blocks\SectionLists::class,
+            'pageSources' => ['brand' => \skeeks\cms\shop\blocks\BrandPages::class, 'collection' => \skeeks\cms\shop\blocks\CollectionPages::class],
         ],
     ],
 ];

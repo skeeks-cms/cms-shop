@@ -10,6 +10,7 @@ namespace skeeks\cms\shop\controllers;
 
 use skeeks\cms\base\Controller;
 use skeeks\cms\helpers\StringHelper;
+use skeeks\cms\shop\helpers\OwnPages;
 use skeeks\cms\shop\models\ShopCollection;
 use yii\helpers\ArrayHelper;
 use yii\helpers\Url;
@@ -137,6 +138,12 @@ class CollectionController extends Controller
 
 
         $this->_initStandartMetaData();
+
+        //Своя страница по шаблону сайта: внутри шапки и подвала, вместо вида темы
+        $page = OwnPages::of(OwnPages::COLLECTION, $this->model);
+        if ($page !== null) {
+            return $this->render('@skeeks/cms/views/content-element/package-page', ['html' => $page]);
+        }
 
         return $this->render($this->action->id, [
             'model' => $this->model,

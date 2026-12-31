@@ -9,6 +9,7 @@
 namespace skeeks\cms\shop\controllers;
 
 use skeeks\cms\base\Controller;
+use skeeks\cms\shop\helpers\OwnPages;
 use skeeks\cms\shop\models\ShopBrand;
 use skeeks\cms\shop\models\ShopCmsContentElement;
 use skeeks\cms\shop\models\ShopCollection;
@@ -135,6 +136,12 @@ class BrandController extends Controller
 
 
         $this->_initStandartMetaData();
+
+        //Своя страница по шаблону сайта: внутри шапки и подвала, вместо вида темы
+        $page = OwnPages::of(OwnPages::BRAND, $this->model);
+        if ($page !== null) {
+            return $this->render('@skeeks/cms/views/content-element/package-page', ['html' => $page]);
+        }
 
         return $this->render($this->action->id, [
             'model' => $this->model,

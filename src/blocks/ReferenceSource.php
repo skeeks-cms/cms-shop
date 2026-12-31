@@ -124,6 +124,12 @@ abstract class ReferenceSource implements SourceInterface, CountedSource, Checke
         return $this->loadIds($this->ids($params, $context), $params, $context);
     }
 
+    /** Записи, у которых на этом сайте есть показанные товары. @return int[] */
+    public function shownIds(SourceContext $context): array
+    {
+        return array_keys(array_filter($this->products($this->counts($context))));
+    }
+
     public function loadIds(array $ids, array $params, SourceContext $context): ItemList
     {
         return $this->listOf($ids, $context);
