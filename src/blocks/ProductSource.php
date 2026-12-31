@@ -2,8 +2,10 @@
 
 namespace skeeks\cms\shop\blocks;
 
+use skeeks\cms\models\CmsTree;
 use skeeks\cms\shop\helpers\ProductCard;
 use skeeks\cms\shop\helpers\ProductCardData;
+use skeeks\cms\shop\helpers\ProductListCards;
 use skeeks\cms\shop\helpers\TopProductsDataProvider;
 use skeeks\cms\shop\models\ShopBrand;
 use skeeks\cms\shop\models\ShopCmsContentElement;
@@ -20,14 +22,17 @@ use skeeks\siteblocks\source\ItemList;
 use skeeks\siteblocks\source\ListTrait;
 use skeeks\siteblocks\source\Param;
 use skeeks\siteblocks\source\Properties;
+use skeeks\siteblocks\source\RecordSource;
 use skeeks\siteblocks\source\Sections;
 use skeeks\siteblocks\source\SignedSource;
 use skeeks\siteblocks\source\SourceContext;
 use skeeks\siteblocks\source\SourceInterface;
 use skeeks\siteblocks\template\Type;
+use yii\base\Theme;
 use yii\db\ActiveQuery;
 use yii\db\Expression;
 use yii\db\Query;
+use yii\helpers\Url;
 use yii\web\View;
 
 /**
@@ -36,7 +41,7 @@ use yii\web\View;
  * Класс загружает только пакет skeeks/cms-site-blocks (params['siteBlocks']['sources']), без него он никому не нужен.
  * Правил цены, скидки, наличия и кнопки здесь нет: они в ProductCard, а какие товары магазин показывает — в ShopComponent.
  */
-final class ProductSource implements SourceInterface, CountedSource, CheckedParams, ElementSource, SignedSource
+final class ProductSource implements SourceInterface, CountedSource, CheckedParams, ElementSource, SignedSource, RecordSource
 {
     use ListTrait;
 
@@ -143,13 +148,53 @@ final class ProductSource implements SourceInterface, CountedSource, CheckedPara
 
     public function loadIds(array $ids, array $params, SourceContext $context): ItemList
     {
+        $models = $ids ? ShopCmsContentElement::find()->andWhere([ShopCmsContentElement::tableName().'.id' => $ids])
+            ->with(['shopProduct', ...($context->uses('image') || $context->uses('images') ? ['image'] : []), ...($context->uses('images') ? ['images'] : [])])->indexBy('id')->all() : [];
+
+        return $this->loadRecords(array_values(array_filter(array_map(fn ($id) => $models[$id] ?? null, $ids), fn ($model) => $model && $model->shopProduct)), $context);
+    }
+
+    /** @param ShopCmsContentElement[] $models товары списка вместе с shopProduct */
+    public function loadRecords(array $models, SourceContext $context): ItemList
+    {
         $uses = array_values(array_filter([...self::CARD, 'image', 'images', 'brand', 'collection', 'props'], fn ($field) => $context->uses($field)));
         $isImage = array_intersect(['image', 'images'], $uses);
-        $models = $ids ? ShopCmsContentElement::find()->andWhere([ShopCmsContentElement::tableName().'.id' => $ids])
-            ->with(['shopProduct', ...($isImage ? ['image'] : []), ...(in_array('images', $uses, true) ? ['images'] : [])])->indexBy('id')->all() : [];
-        $models = array_values(array_filter(array_map(fn ($id) => $models[$id] ?? null, $ids), fn ($model) => $model && $model->shopProduct));
 
         return new ItemList($this->rows($models, $uses, (bool)$isImage, $context), array_map(fn ($model) => "content_element:{$model->id}", $models), null, [], $this->covers($models));
+    }
+
+    public function listWarnings(?Theme $theme): array
+    {
+        return ProductListCards::warnings($theme);
+    }
+
+    /** Раздел с товарами, поиск, страница бренда и страница товара: у списков разное окружение и разная подгрузка. */
+    public function listPages(SourceContext $context, ?CmsTree $section): array
+    {
+        $table = ShopCmsContentElement::tableName();
+        $query = ShownProducts::query($context);
+        if ($section) {
+            $this->inSection($query, $table, $section, true);
+        }
+        $first = (clone $query)->orderBy(["$table.show_counter" => SORT_DESC, "$table.id" => SORT_DESC])->limit(1)->one();
+        if (!$first) {
+            return [];
+        }
+        $pages = [];
+        $add = function (string $why, ?string $object, $record, ?string $url = null) use (&$pages) {
+            $record && $pages[] = ['why' => $why, 'object' => $object, 'id' => $object === null ? null : (int)$record->id, 'name' => (string)$record->name, 'url' => $url ?? (string)$record->getUrl(true)];
+        };
+        $add('раздел с товарами', 'cms_tree', $first->cmsTree);
+        if (!$section) {
+            $word = preg_match('~[\pL\pN]{3,}~u', (string)$first->name, $found) ? $found[0] : '';
+            $word !== '' && \Yii::$app->has('cmsSearch') && $pages[] = ['why' => 'поиск: список приходит отдельным запросом', 'object' => null, 'id' => null, 'name' => null,
+                'url' => Url::to(['/cmsSearch/result/index', \Yii::$app->cmsSearch->searchQueryParamName => $word], true)];
+            $brand = (clone $query)->andWhere(['>', 'shopProduct.brand_id', 0])->orderBy(["$table.show_counter" => SORT_DESC, "$table.id" => SORT_DESC])->limit(1)->one();
+            $add('страница бренда', null, $brand ? ShopBrand::find()->andWhere(['id' => $brand->shopProduct->brand_id, 'is_active' => 1])->one() : null);
+        }
+        $add('страница товара: похожие и просмотренные', 'cms_content_element', $first);
+
+        return $pages;
     }
 
     /** Штатное закрытие товара 18+: поверх карточки, что бы ни выводил шаблон. @return array<int, string> */

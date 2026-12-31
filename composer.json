@@ -37,7 +37,7 @@
         "violuke/php-barcodes" : "^1.0"
     },
     "conflict": {
-        "skeeks/cms-site-blocks": "<=1.5.0"
+        "skeeks/cms-site-blocks": "<1.7.0"
     },
     "autoload": {
         "psr-4": {
