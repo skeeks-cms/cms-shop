@@ -5,6 +5,7 @@ namespace skeeks\cms\shop\blocks;
 use skeeks\cms\models\CmsTree;
 use skeeks\cms\shop\helpers\ProductCounts;
 use skeeks\cms\shop\models\ShopBrand;
+use skeeks\cms\shop\models\ShopCmsContentElement;
 use skeeks\cms\shop\models\ShopCollection;
 use skeeks\cms\shop\models\ShopCollectionSticker;
 use skeeks\siteblocks\source\ContentRecords;
@@ -147,12 +148,15 @@ final class CollectionSource extends ReferenceSource
         foreach ($trees->limit(20)->all() as $tree) {
             if ($this->inSection($this->counts($context), (int)$tree->id)) {
                 $pages[] = SectionLists::page('раздел в режиме «Коллекции»', $tree, '?sx-catalog-view=collection');
-                $brands = $section ? [] : $this->counts($context)->brandsIn((int)$tree->id);
-                $brand = $brands ? ShopBrand::find()->andWhere(['id' => $brands, 'is_active' => 1])->orderBy(['id' => SORT_ASC])->limit(1)->one() : null;
-                $brand && $pages[] = ['why' => 'страница бренда, режим «Коллекции»', 'object' => null, 'id' => null, 'name' => (string)$brand->name, 'url' => $brand->getUrl(true).'?sx-catalog-view=collection'];
                 break;
             }
         }
+        // У бренда режим есть, если он включён в разделе самого товара: разделы выше тема не смотрит.
+        $element = ShopCmsContentElement::tableName();
+        $product = $section ? null : ShownProducts::query($context)->andWhere(["$element.tree_id" => (new Query)->select('id')->from(CmsTree::tableName())->where(['cms_site_id' => (int)$context->site->id, 'active' => 'Y', 'shop_has_collections' => 1])])
+            ->andWhere(['shopProduct.brand_id' => (new Query)->select('id')->from(ShopBrand::tableName())->where(['is_active' => 1])])->orderBy(["$element.id" => SORT_ASC])->limit(1)->one();
+        $brand = $product ? ShopBrand::findOne($product->shopProduct->brand_id) : null;
+        $brand && $pages[] = ['why' => 'страница бренда, режим «Коллекции»', 'object' => null, 'id' => null, 'name' => (string)$brand->name, 'url' => $brand->getUrl(true).'?sx-catalog-view=collection'];
         $home = $section ? null : SectionLists::pageOf('home', $context);
         $home && $pages[] = SectionLists::page('главная: популярные и новые коллекции', $home);
 
