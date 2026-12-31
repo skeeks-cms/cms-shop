@@ -97,6 +97,16 @@ class SimpleCheckoutModel extends DeliveryCheckoutModel
 
 
     /**
+     * Известна ли точка на карте: адрес, введённый без карты, её не имеет, а в сохранённых адресах покупателя на её месте стоят нули.
+     *
+     * @return bool
+     */
+    public static function hasPoint($latitude, $longitude)
+    {
+        return is_numeric($latitude) && is_numeric($longitude) && ((float)$latitude || (float)$longitude);
+    }
+
+    /**
      * Установить необходимые данные по заказу
      * Вызывается перед сохранением заказа
      *
@@ -108,8 +118,9 @@ class SimpleCheckoutModel extends DeliveryCheckoutModel
         $order->shop_store_id = null;
 
         $order->delivery_address = $this->address;
-        $order->delivery_latitude = $this->latitude;
-        $order->delivery_longitude = $this->longitude;
+        $hasPoint = static::hasPoint($this->latitude, $this->longitude);
+        $order->delivery_latitude = $hasPoint ? $this->latitude : null;
+        $order->delivery_longitude = $hasPoint ? $this->longitude : null;
         $order->delivery_entrance = $this->entrance;
         $order->delivery_apartment_number = $this->apartment_number;
         $order->delivery_floor = $this->floor;
@@ -123,8 +134,9 @@ class SimpleCheckoutModel extends DeliveryCheckoutModel
                     $cmsUserAddress = new CmsUserAddress();
                     $cmsUserAddress->cms_user_id = $order->cms_user_id;
                     $cmsUserAddress->value = $this->address;
-                    $cmsUserAddress->latitude = $this->latitude;
-                    $cmsUserAddress->longitude = $this->longitude;
+                    //В адресах покупателя пустых координат не бывает: 0 и 0 — «точки нет», так их читает и CmsUserAddress::getCoordinates()
+                    $cmsUserAddress->latitude = $hasPoint ? $this->latitude : 0;
+                    $cmsUserAddress->longitude = $hasPoint ? $this->longitude : 0;
                     $cmsUserAddress->entrance = $this->entrance;
                     $cmsUserAddress->floor = $this->floor;
                     $cmsUserAddress->comment = $this->comment;
