@@ -2,6 +2,7 @@
 
 namespace skeeks\cms\shop\blocks;
 
+use skeeks\cms\models\CmsTree;
 use skeeks\cms\shop\helpers\ProductCounts;
 use skeeks\cms\shop\models\ShopBrand;
 use skeeks\cms\shop\models\ShopCollection;
@@ -99,10 +100,10 @@ final class BrandSource extends ReferenceSource
         return [$rows, $context->uses('country') ? self::countries(array_column($rows, 'country_alpha2')) : []];
     }
 
-    public function rows(array $ids, SourceContext $context, string $path = ''): array
+    public function rows(array $ids, SourceContext $context, string $path = '', ?array $models = null): array
     {
         $uses = fn (string $field) => $context->uses(ContentRecords::join($path, $field));
-        $models = ShopBrand::find()->andWhere(['id' => $ids])->indexBy('id')->all();
+        $models ??= ShopBrand::find()->andWhere(['id' => $ids])->indexBy('id')->all();
         $files = $uses('logo') ? Files::load(array_map(fn ($model) => $model->logo_image_id, $models)) : [];
         $countries = $uses('country') ? self::countries(array_map(fn ($model) => $model->country_alpha2, $models)) : [];
         $products = $path === '' || $uses('products_count') ? $this->counts($context)->brands() : [];
@@ -117,6 +118,13 @@ final class BrandSource extends ReferenceSource
             'products_count' => $products[(int)$model->id] ?? 0,
             'collections_count' => $collections[(int)$model->id] ?? 0,
         ], $models);
+    }
+
+    public function listPages(SourceContext $context, ?CmsTree $section): array
+    {
+        $tree = SectionLists::pageOf('brands', $context, $section);
+
+        return $tree ? [SectionLists::page('страница всех брендов', $tree)] : [];
     }
 
     /** @return array<int, int> бренд => сколько у него действующих коллекций с показанными товарами */

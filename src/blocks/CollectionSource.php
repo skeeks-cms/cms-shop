@@ -2,6 +2,7 @@
 
 namespace skeeks\cms\shop\blocks;
 
+use skeeks\cms\models\CmsTree;
 use skeeks\cms\shop\helpers\ProductCounts;
 use skeeks\cms\shop\models\ShopBrand;
 use skeeks\cms\shop\models\ShopCollection;
@@ -109,10 +110,10 @@ final class CollectionSource extends ReferenceSource
                 ->where(['l.shop_collection_id' => $ids])->orderBy(['l.id' => SORT_ASC])->all(\Yii::$app->db) : []];
     }
 
-    public function rows(array $ids, SourceContext $context, string $path = ''): array
+    public function rows(array $ids, SourceContext $context, string $path = '', ?array $models = null): array
     {
         $uses = fn (string $field) => $context->uses(ContentRecords::join($path, $field));
-        $models = ShopCollection::find()->andWhere(['id' => $ids])->indexBy('id')->all();
+        $models ??= ShopCollection::find()->andWhere(['id' => $ids])->indexBy('id')->all();
         $more = $uses('images') && $models ? Files::linked('{{%shop_collection2image}}', 'shop_collection_id', $ids, self::IMAGES, $context) : [];
         $files = Files::load([...($uses('image') || $uses('images') ? array_map(fn ($model) => $model->cms_image_id, array_values($models)) : []), ...array_merge(...array_values($more))]);
         $labels = $uses('labels') && $models ? $this->labels($ids) : [];
@@ -133,6 +134,29 @@ final class CollectionSource extends ReferenceSource
                 'products_count' => $products[$id] ?? 0,
             ];
         }, $models);
+    }
+
+    /** Раздел в режиме «Коллекции», страница бренда и главная: в разделе режим включён настройкой, у бренда — если он включён хоть в одном его разделе. */
+    public function listPages(SourceContext $context, ?CmsTree $section): array
+    {
+        $trees = CmsTree::find()->andWhere(['cms_site_id' => (int)$context->site->id, 'active' => 'Y', 'shop_has_collections' => 1])->orderBy(['level' => SORT_ASC, 'priority' => SORT_ASC, 'id' => SORT_ASC]);
+        if ($section) {
+            $trees->andWhere(['or', ['id' => $section->id], ['like', 'pids', $section->pids.'/%', false]]);
+        }
+        $pages = [];
+        foreach ($trees->limit(20)->all() as $tree) {
+            if ($this->inSection($this->counts($context), (int)$tree->id)) {
+                $pages[] = SectionLists::page('раздел в режиме «Коллекции»', $tree, '?sx-catalog-view=collection');
+                $brands = $section ? [] : $this->counts($context)->brandsIn((int)$tree->id);
+                $brand = $brands ? ShopBrand::find()->andWhere(['id' => $brands, 'is_active' => 1])->orderBy(['id' => SORT_ASC])->limit(1)->one() : null;
+                $brand && $pages[] = ['why' => 'страница бренда, режим «Коллекции»', 'object' => null, 'id' => null, 'name' => (string)$brand->name, 'url' => $brand->getUrl(true).'?sx-catalog-view=collection'];
+                break;
+            }
+        }
+        $home = $section ? null : SectionLists::pageOf('home', $context);
+        $home && $pages[] = SectionLists::page('главная: популярные и новые коллекции', $home);
+
+        return $pages;
     }
 
     /** @return array<int, array> коллекция => метки по порядку */

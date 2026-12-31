@@ -2,6 +2,7 @@
 
 namespace skeeks\cms\shop\blocks;
 
+use skeeks\cms\shop\helpers\ListCards;
 use skeeks\cms\shop\helpers\ProductCounts;
 use skeeks\cms\shop\models\ShopBrand;
 use skeeks\cms\shop\models\ShopCollection;
@@ -13,11 +14,14 @@ use skeeks\siteblocks\source\CountedSource;
 use skeeks\siteblocks\source\Files;
 use skeeks\siteblocks\source\ItemList;
 use skeeks\siteblocks\source\Param;
+use skeeks\siteblocks\source\RecordSource;
 use skeeks\siteblocks\source\Sections;
 use skeeks\siteblocks\source\SignedSource;
 use skeeks\siteblocks\source\SourceContext;
 use skeeks\siteblocks\source\SourceInterface;
 use skeeks\siteblocks\template\Type;
+use yii\base\Theme;
+use yii\db\ActiveRecord;
 use yii\db\Expression;
 use yii\db\Query;
 
@@ -27,7 +31,7 @@ use yii\db\Query;
  * Справочники одни на все сайты установки, поэтому выводится только то, у чего на этом сайте есть показанные товары (ShownProducts), — и в списке,
  * и по номеру, и по связи. Числа товаров считаются заранее (ProductCounts) и отстают до десяти минут. Всё остальное сверяется при каждом показе: signature().
  */
-abstract class ReferenceSource implements SourceInterface, CountedSource, CheckedParams, SignedSource
+abstract class ReferenceSource implements SourceInterface, CountedSource, CheckedParams, SignedSource, RecordSource
 {
     /** @var array<string, string> справочник прямо сейчас, по одной сверке на страницу: directory() */
     private $directory = [];
@@ -62,9 +66,10 @@ abstract class ReferenceSource implements SourceInterface, CountedSource, Checke
 
     /**
      * @param string $path где запись стоит в шаблоне: '' — сама запись блока, props.brands[] — запись из дополнительного поля
-     * @return array<int, array> номер => поля, в порядке $ids
+     * @param array<int, ActiveRecord>|null $models эти же записи по номерам, если они уже прочитаны
+     * @return array<int, array> номер => поля
      */
-    abstract public function rows(array $ids, SourceContext $context, string $path = ''): array;
+    abstract public function rows(array $ids, SourceContext $context, string $path = '', ?array $models = null): array;
 
     /** Поля одной записи. @return array<string, Type> */
     public function fields(SourceContext $context): array
@@ -121,7 +126,27 @@ abstract class ReferenceSource implements SourceInterface, CountedSource, Checke
 
     public function loadIds(array $ids, array $params, SourceContext $context): ItemList
     {
-        $rows = $ids ? $this->rows($ids, $context) : [];
+        return $this->listOf($ids, $context);
+    }
+
+    /** Включена ли запись и есть ли у неё товары, решил список темы: бренд без показанных товаров выйдет с числом 0. */
+    public function loadRecords(array $models, SourceContext $context): ItemList
+    {
+        // Числа — те же, что в блоке: их ключ зависит от настроек магазина, а те ядро помнит часами.
+        $this->isRefreshed = $this->isRefreshed || ProductSignature::refreshSettings();
+        $ids = array_map(fn ($model) => (int)$model->id, $models);
+
+        return $this->listOf($ids, $context, array_combine($ids, $models));
+    }
+
+    public function listWarnings(?Theme $theme): array
+    {
+        return ListCards::warnings($this->words()[0], $theme);
+    }
+
+    private function listOf(array $ids, SourceContext $context, ?array $models = null): ItemList
+    {
+        $rows = $ids ? $this->rows($ids, $context, '', $models) : [];
         $rows = array_filter(array_map(fn ($id) => $rows[$id] ?? null, array_combine($ids, $ids)));
         $table = trim($this->model()::tableName(), '{}%');
 

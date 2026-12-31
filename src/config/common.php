@@ -626,6 +626,7 @@ return [
                 \skeeks\cms\shop\properties\CollectionPropertyType::class => \skeeks\cms\shop\blocks\CollectionLinks::class,
             ],
             'parts' => ['shop' => \skeeks\cms\shop\blocks\HeaderParts::class],
+            'sectionLists' => \skeeks\cms\shop\blocks\SectionLists::class,
         ],
     ],
 ];

@@ -5,7 +5,7 @@ namespace skeeks\cms\shop\blocks;
 use skeeks\cms\models\CmsTree;
 use skeeks\cms\shop\helpers\ProductCard;
 use skeeks\cms\shop\helpers\ProductCardData;
-use skeeks\cms\shop\helpers\ProductListCards;
+use skeeks\cms\shop\helpers\ListCards;
 use skeeks\cms\shop\helpers\TopProductsDataProvider;
 use skeeks\cms\shop\models\ShopBrand;
 use skeeks\cms\shop\models\ShopCmsContentElement;
@@ -169,7 +169,7 @@ final class ProductSource implements SourceInterface, CountedSource, CheckedPara
 
     public function listWarnings(?Theme $theme): array
     {
-        return ProductListCards::warnings($theme);
+        return ListCards::warnings(ListCards::PRODUCT, $theme);
     }
 
     /** Раздел с товарами, поиск, страница бренда и страница товара: у списков разное окружение и разная подгрузка. */
