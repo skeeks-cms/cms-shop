@@ -22,6 +22,7 @@ use skeeks\cms\shop\models\ShopOrder2discountCoupon;
 use skeeks\cms\shop\models\ShopOrderItem;
 use skeeks\cms\shop\models\ShopPaySystem;
 use skeeks\cms\shop\models\ShopProduct;
+use skeeks\cms\shop\models\ShopStore;
 use yii\base\Exception;
 use yii\base\UserException;
 use yii\filters\VerbFilter;
@@ -145,9 +146,11 @@ class CartController extends Controller
                 if (!is_array($contacts)) {
                     throw new UserException('Некорректные данные покупателя.');
                 }
+                $this->attachBuyer($order);
                 $order->scenario = ShopOrder::SCENARIO_CHECKOUT;
                 $order->applyCheckoutContacts($contacts);
 
+                $this->assertAvailable($order->shop_delivery_id, $order->shop_pay_system_id);
                 $priceMessage = $order->refreshCheckoutItems();
                 $previousDeliveryAmount = (float)$order->delivery_amount;
                 if (!$order->refreshDeliveryCalculation(true)) {
@@ -442,7 +445,9 @@ class CartController extends Controller
                 }
 
                 $deliveryId = (int)ArrayHelper::getValue($data, 'shop_delivery_id');
+                $this->attachBuyer($order);
                 if ($deliveryId) {
+                    $this->assertAvailable($deliveryId);
                     $order->shop_delivery_id = $deliveryId;
                     $order->delivery_handler_data_jsoned = null;
 
@@ -456,6 +461,10 @@ class CartController extends Controller
                         if ($deliveryData) {
                             $checkoutModel = $order->deliveryHandlerCheckoutModel;
                             $checkoutModel->load($deliveryData);
+                            if (!$checkoutModel->prepareBuyerData()) {
+                                $errors = $checkoutModel->getFirstErrors();
+                                throw new UserException((string)reset($errors));
+                            }
                             $order->delivery_handler_data_jsoned = Json::encode($checkoutModel->getStoredDeliveryData());
                         }
                     }
@@ -464,11 +473,12 @@ class CartController extends Controller
                     if (!$data) {
                         throw new Exception("Это поле заказа нельзя изменить");
                     }
+                    $this->assertAvailable(null, ArrayHelper::getValue($data, 'shop_pay_system_id'), ArrayHelper::getValue($data, 'shop_store_id'));
                     $order->setAttributes($data, false);
                     $attributeForUpdate = array_keys($data);
                 }
 
-                $attributeForUpdate = ArrayHelper::merge($attributeForUpdate, ['amount']);
+                $attributeForUpdate = ArrayHelper::merge($attributeForUpdate, ['amount', 'cms_user_id']);
 
                 if (!$order->save(true, $attributeForUpdate)) {
                     $errors = $order->getFirstErrors();
@@ -759,6 +769,35 @@ class CartController extends Controller
         ])->one();
     }
 
+    /**
+     * Корзина вошедшего покупателя принадлежит ему, даже если страница корзины ещё не успела это записать.
+     */
+    protected function attachBuyer(ShopOrder $order)
+    {
+        if (!$order->cms_user_id && !$order->is_created && !\Yii::$app->user->isGuest) {
+            $order->cms_user_id = \Yii::$app->user->id;
+        }
+    }
+
+    /**
+     * Способ доставки, способ оплаты и пункт выдачи включены и принадлежат этому сайту. Пустые значения не проверяются.
+     *
+     * @throws UserException
+     */
+    protected function assertAvailable($deliveryId, $paySystemId = null, $storeId = null)
+    {
+        $checks = [
+            [$deliveryId, ShopDelivery::class, 'Этот способ доставки сейчас недоступен. Выберите другой.'],
+            [$paySystemId, ShopPaySystem::class, 'Этот способ оплаты сейчас недоступен. Выберите другой.'],
+            [$storeId, ShopStore::class, 'Этот пункт выдачи сейчас недоступен. Выберите другой.'],
+        ];
+        foreach ($checks as list($id, $class, $message)) {
+            if ($id && (!is_scalar($id) || !$class::find()->cmsSite()->active()->andWhere([$class::tableName().'.id' => (int)$id])->exists())) {
+                throw new UserException($message);
+            }
+        }
+    }
+
     public function actionRemoveBasket()
     {
         $rr = new RequestResponse();
@@ -966,7 +1005,8 @@ class CartController extends Controller
                     ->one();
 
 
-                if (!$applyShopDiscountCoupon) {
+                $discountSiteId = $applyShopDiscountCoupon && $applyShopDiscountCoupon->shopDiscount ? $applyShopDiscountCoupon->shopDiscount->cms_site_id : null;
+                if (!$applyShopDiscountCoupon || ($discountSiteId && $discountSiteId != \Yii::$app->skeeks->site->id)) {
                     throw new Exception(\Yii::t('skeeks/shop/app', 'Coupon does not exist or is not active'));
                 }
 

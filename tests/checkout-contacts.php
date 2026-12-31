@@ -46,7 +46,7 @@ class ContactOrder extends ShopOrder {
     public function getMoney() { return $this->line->amount.' RUB'; }
     public function jsonSerialize() { return ['amount'=>$this->line->amount]; }
     public function init() {}
-    public function attributes() { return ['id','cms_user_id','contact_first_name','contact_last_name','contact_email','contact_phone','is_created','delivery_amount','amount','currency_code']; }
+    public function attributes() { return ['id','cms_user_id','contact_first_name','contact_last_name','contact_email','contact_phone','is_created','delivery_amount','amount','currency_code','shop_delivery_id','shop_pay_system_id']; }
     public function rules() {
         return array_values(array_filter(parent::rules(), function($rule) {
             return count(array_diff((array)$rule[0], ['contact_first_name','contact_last_name','contact_email','contact_phone'])) === 0;

@@ -14,6 +14,7 @@ use skeeks\cms\shop\delivery\DeliveryCheckoutModel;
 use skeeks\cms\shop\models\ShopOrder;
 use yii\base\Exception;
 use yii\helpers\ArrayHelper;
+use yii\helpers\Html;
 
 /**
  *
@@ -54,6 +55,7 @@ class SimpleCheckoutModel extends DeliveryCheckoutModel
             ],
 
             [['cms_user_address_id'], 'integer'],
+            [['cms_user_address_id'], 'validateUserAddress'],
 
             [['comment'], 'string'],
             [['address'], 'string'],
@@ -66,8 +68,6 @@ class SimpleCheckoutModel extends DeliveryCheckoutModel
                 ],
                 'string',
             ],
-
-            [['price'], 'number'],
         ]);
     }
 
@@ -82,6 +82,24 @@ class SimpleCheckoutModel extends DeliveryCheckoutModel
             'apartment_number' => "Номер квартиры",
             'comment'          => "Комментарий к адресу, например код домофона и прочие особенности",
         ]);
+    }
+
+    /**
+     * Стоимость доставки считает магазин. Цена из данных доставки действует только у оформленного заказа: в корзине её не читают и не хранят.
+     */
+    public function loadStoredDeliveryData(array $data)
+    {
+        parent::loadStoredDeliveryData($data);
+        $this->price = $this->isOrderPlaced() && isset($data['price']) ? $data['price'] : null;
+    }
+
+    public function getStoredDeliveryData()
+    {
+        $data = parent::getStoredDeliveryData();
+        if (!$this->isOrderPlaced()) {
+            unset($data['price']);
+        }
+        return $data;
     }
 
     /**
@@ -107,6 +125,63 @@ class SimpleCheckoutModel extends DeliveryCheckoutModel
     }
 
     /**
+     * Адрес принадлежит покупателю этого заказа. Чужой, удалённый и несуществующий номер неразличимы.
+     */
+    public function validateUserAddress($attribute)
+    {
+        if ($this->$attribute && !$this->findUserAddress($this->shopOrder)) {
+            $this->addError($attribute, 'Выбранный адрес недоступен. Выберите другой или введите адрес заново.');
+        }
+    }
+
+    /**
+     * @return CmsUserAddress|null
+     */
+    protected function findUserAddress(ShopOrder $order = null)
+    {
+        if (!$this->cms_user_address_id || !$order || !$order->cms_user_id) {
+            return null;
+        }
+        return CmsUserAddress::find()->andWhere(['id' => (int)$this->cms_user_address_id, 'cms_user_id' => $order->cms_user_id])->one();
+    }
+
+    public function prepareBuyerData()
+    {
+        if (!$this->validate(['cms_user_address_id'])) {
+            return false;
+        }
+        $this->applyUserAddress($this->shopOrder);
+        return true;
+    }
+
+    /**
+     * Свести номер сохранённого адреса с полями: пустой адрес берётся из сохранённого, а если покупатель ввёл другой, верен введённый и номер снимается
+     * (так же поступает страница оформления).
+     */
+    protected function applyUserAddress(ShopOrder $order = null)
+    {
+        $saved = $this->findUserAddress($order);
+        if ($saved && trim((string)$this->address) === '') {
+            $this->address = $saved->value;
+            foreach (['latitude', 'longitude', 'entrance', 'floor', 'apartment_number'] as $attribute) {
+                $this->$attribute = $saved->$attribute;
+            }
+            if (trim((string)$this->comment) === '') {
+                $this->comment = $saved->comment;
+            }
+        }
+        if ($saved) {
+            foreach (['address' => 'value', 'entrance' => 'entrance', 'floor' => 'floor', 'apartment_number' => 'apartment_number'] as $attribute => $savedAttribute) {
+                if (trim((string)$this->$attribute) !== trim((string)$saved->$savedAttribute)) {
+                    $saved = null;
+                    break;
+                }
+            }
+        }
+        $this->cms_user_address_id = $saved ? $saved->id : null;
+    }
+
+    /**
      * Установить необходимые данные по заказу
      * Вызывается перед сохранением заказа
      *
@@ -117,6 +192,7 @@ class SimpleCheckoutModel extends DeliveryCheckoutModel
         //Чистка данных по пункту вывоза
         $order->shop_store_id = null;
 
+        $this->applyUserAddress($order);
         $order->delivery_address = $this->address;
         $hasPoint = static::hasPoint($this->latitude, $this->longitude);
         $order->delivery_latitude = $hasPoint ? $this->latitude : null;
@@ -129,6 +205,7 @@ class SimpleCheckoutModel extends DeliveryCheckoutModel
         if ($this->cms_user_address_id) {
             $order->cms_user_address_id = $this->cms_user_address_id;
         } else {
+            $order->cms_user_address_id = null;
             if ($order->cmsUser) {
                 if (!$order->cmsUser->getCmsUserAddresses()->andWhere(['value' => trim($this->address)])->exists()) {
                     $cmsUserAddress = new CmsUserAddress();
@@ -162,31 +239,31 @@ class SimpleCheckoutModel extends DeliveryCheckoutModel
 
         if ($this->address) {
             $result['address'] = [
-                'value' => $this->address,
+                'value' => Html::encode($this->address),
                 'label' => 'Адрес',
             ];
         }
         if ($this->entrance) {
             $result['entrance'] = [
-                'value' => $this->entrance,
+                'value' => Html::encode($this->entrance),
                 'label' => 'Подъезд',
             ];
         }
         if ($this->floor) {
             $result['floor'] = [
-                'value' => $this->floor,
+                'value' => Html::encode($this->floor),
                 'label' => 'Этаж',
             ];
         }
         if ($this->apartment_number) {
             $result['apartment_number'] = [
-                'value' => $this->apartment_number,
+                'value' => Html::encode($this->apartment_number),
                 'label' => 'Номер квартиры',
             ];
         }
         if ($this->comment) {
             $result['comment'] = [
-                'value' => $this->comment,
+                'value' => Html::encode($this->comment),
                 'label' => 'Комментарий к адресу',
             ];
         }

@@ -241,7 +241,7 @@ $order->refresh();
 
                 <tr>
                     <th>Комментарий</th>
-                    <td><?php echo $order->comment; ?></td>
+                    <td><?php echo \yii\helpers\Html::encode($order->comment); ?></td>
                 </tr>
 
             </table>

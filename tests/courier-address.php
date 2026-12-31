@@ -42,7 +42,7 @@ try {
     check($user->save(false), 'a customer is made');
     $make = static function (array $data) use ($user) {
         $order = new ShopOrder(); $order->cms_user_id = $user->id;
-        $model = new SimpleCheckoutModel(); $model->load($data, ''); check($model->validate(), 'the data are right '.json_encode($model->errors));
+        $model = new SimpleCheckoutModel(); $model->shopOrder = $order; $model->load($data, ''); check($model->validate(), 'the data are right '.json_encode($model->errors));
         $model->modifyOrder($order);
         return $order;
     };

@@ -90,7 +90,6 @@ CSS
                 'enableClientValidation' => false,
             ]); ?>
             <?php echo $form->field($checkoutModel, 'shop_store_id') ?>
-            <?php echo $form->field($checkoutModel, 'price') ?>
             <? $form::end(); ?>
         </div>
 

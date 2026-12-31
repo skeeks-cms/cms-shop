@@ -150,13 +150,13 @@ CSS
                     <? foreach ($cmsUser->cmsUserAddresses as $cmsUserAddress) : ?>
                         <div class="sx-address btn btn-block btn-check <?php echo $checkoutModel->cms_user_address_id == $cmsUserAddress->id ? "sx-checked" : ""; ?>" 
                              data-id="<?php echo $cmsUserAddress->id; ?>"
-                             data-address="<?php echo $cmsUserAddress->value; ?>"
+                             data-address="<?php echo \yii\helpers\Html::encode((string)$cmsUserAddress->value); ?>"
                              data-latitude="<?php echo \skeeks\cms\shop\delivery\simple\SimpleCheckoutModel::hasPoint($cmsUserAddress->latitude, $cmsUserAddress->longitude) ? $cmsUserAddress->latitude : ""; ?>"
                              data-longitude="<?php echo \skeeks\cms\shop\delivery\simple\SimpleCheckoutModel::hasPoint($cmsUserAddress->latitude, $cmsUserAddress->longitude) ? $cmsUserAddress->longitude : ""; ?>"
-                             data-entrance="<?php echo $cmsUserAddress->entrance; ?>"
-                             data-floor="<?php echo $cmsUserAddress->floor; ?>"
-                             data-apartment_number="<?php echo $cmsUserAddress->apartment_number; ?>"
-                             data-comment="<?php echo $cmsUserAddress->comment; ?>"
+                             data-entrance="<?php echo \yii\helpers\Html::encode((string)$cmsUserAddress->entrance); ?>"
+                             data-floor="<?php echo \yii\helpers\Html::encode((string)$cmsUserAddress->floor); ?>"
+                             data-apartment_number="<?php echo \yii\helpers\Html::encode((string)$cmsUserAddress->apartment_number); ?>"
+                             data-comment="<?php echo \yii\helpers\Html::encode((string)$cmsUserAddress->comment); ?>"
                         >
                             <div class="d-flex">
         
@@ -165,7 +165,7 @@ CSS
                             </span>
 
                                 <div class="sx-address-info">
-                                    <div class="sx-address"><?php echo $cmsUserAddress->value; ?></div>
+                                    <div class="sx-address"><?php echo \yii\helpers\Html::encode((string)$cmsUserAddress->value); ?></div>
                                 </div>
 
 
@@ -200,7 +200,6 @@ CSS
         <div class="sx-hidden">
             <?php echo $form->field($checkoutModel, 'longitude'); ?>
             <?php echo $form->field($checkoutModel, 'latitude'); ?>
-            <?php echo $form->field($checkoutModel, 'price'); ?>
         </div>
     </div>
     <? $form::end(); ?>

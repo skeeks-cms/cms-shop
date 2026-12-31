@@ -1385,6 +1385,13 @@ class ShopOrder extends ActiveRecord
         }
         $model = $this->deliveryHandlerCheckoutModel;
         if (!$model || !$model->supportsAutomaticCalculation()) {
+            // Корзина, начатая до обновления, могла сохранить цену, которую магазин не считал: с заказом она уйти не должна.
+            if ($model && array_key_exists('price', $this->deliveryHandlerData)) {
+                $data = $model->getStoredDeliveryData();
+                if (!array_key_exists('price', $data)) {
+                    $this->delivery_handler_data_jsoned = Json::encode($data);
+                }
+            }
             return true;
         }
         // An item save/delete may leave an eagerly loaded cart relation stale.
