@@ -17,6 +17,7 @@ use skeeks\cms\models\CmsLead;
 use skeeks\cms\models\CmsSavedFilter;
 use skeeks\cms\models\CmsTree;
 use skeeks\cms\models\CmsUser;
+use skeeks\cms\shop\helpers\SectionSummary;
 use skeeks\cms\shop\models\CmsSite;
 use skeeks\cms\shop\models\ShopBrand;
 use skeeks\cms\shop\models\ShopCollection;
@@ -1363,6 +1364,31 @@ SQL
     }
 
     /**
+     * Те же числа одним проходом по разделу вместо шести. Непривычный запрос считается по-прежнему, ниже.
+     *
+     * @param ActiveQuery $q
+     * @param bool $isFull нужны все числа, а не только количество
+     * @return array|null null — считать по-прежнему
+     */
+    private static function sectionSummary(ActiveQuery $q, $isFull)
+    {
+        try {
+            if (!$isFull) {
+                $counts = SectionSummary::counts($q);
+
+                return $counts ? ['offerCount' => $counts[1]] : null;
+            }
+            $summary = SectionSummary::of($q, (int)\Yii::$app->shop->baseTypePrice->id);
+
+            return $summary ? $summary->data : null;
+        } catch (\Throwable $e) {
+            \Yii::warning($e->getMessage(), __METHOD__);
+
+            return null;
+        }
+    }
+
+    /**
      * @param ActiveQuery $q
      * @return array
      */
@@ -1394,6 +1420,18 @@ SQL
             }
         }
 
+
+        if (($summary = self::sectionSummary($q, $isUseCache)) !== null) {
+            if ($summary && $isUseCache) {
+                \Yii::$app->cache->set($cacheName, $summary, 3600 * 24, new TagDependency([
+                    'tags' => [
+                        \Yii::$app->skeeks->site->cacheTag,
+                    ],
+                ]));
+            }
+
+            return $summary;
+        }
 
         try {
             $result = [];
