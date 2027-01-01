@@ -11,6 +11,7 @@ namespace skeeks\cms\shop\models;
 use skeeks\cms\behaviors\CmsLogBehavior;
 use skeeks\cms\helpers\StringHelper;
 use skeeks\cms\models\CmsContentElement;
+use skeeks\cms\models\CmsContentProperty;
 use skeeks\cms\models\CmsStorageFile;
 use yii\base\ModelEvent;
 use yii\db\AfterSaveEvent;
@@ -583,12 +584,62 @@ class ShopCmsContentElement extends CmsContentElement
         if ($this->_cardProperties === null) {
             return parent::getRelatedProperties();
         }
-        $key = (int)$this->cms_site_id.'-'.(int)$this->content_id.'-'.(int)$this->tree_id;
+        $key = $this->cardPropertiesKey();
         if (!isset($this->_cardProperties[$key])) {
             $this->_cardProperties[$key] = parent::getRelatedProperties();
         }
 
         return $this->_cardProperties[$key];
+    }
+
+    /**
+     * Значения одного поля-списка: то же, что relatedPropertiesModel->getEnumByAttribute(), но в карточках списка описания
+     * остальных полей ради него не читаются — их у товара бывают десятки, и у каждого раздела свои.
+     */
+    public function getCardEnum($code)
+    {
+        $property = $this->_cardProperties === null ? false : $this->cardProperty($code);
+        if ($property === false) {
+            return $this->relatedPropertiesModel->getEnumByAttribute($code);
+        }
+        // Копия видит у товара только это поле; значения у неё те же, что уже загружены.
+        $only = clone $this;
+        $only->_cardProperties = new \ArrayObject([$this->cardPropertiesKey() => $property ? [$property] : []]);
+
+        return $only->relatedPropertiesModel->getEnumByAttribute($code);
+    }
+
+    /**
+     * @return CmsContentProperty|null|false поле товара с этим кодом; null — у раздела товара его нет; false — их несколько, выбирает ядро
+     */
+    private function cardProperty($code)
+    {
+        $key = 'code-'.(int)$this->cms_site_id.'-'.(int)$this->content_id.'-'.$code;
+        if (!isset($this->_cardProperties[$key])) {
+            $table = CmsContentProperty::tableName();
+            $query = CmsContentProperty::find()
+                ->innerJoinWith('cmsContentProperty2contents as card2contents', false)
+                ->andWhere(['card2contents.cms_content_id' => $this->content_id, $table.'.code' => $code])
+                ->with('cmsContentProperty2trees');
+            if ($this->cms_site_id) {
+                $query->andWhere(['or', [$table.'.cms_site_id' => null], [$table.'.cms_site_id' => $this->cms_site_id]]);
+            }
+            $this->_cardProperties[$key] = $query->indexBy('id')->all();
+        }
+        $found = [];
+        foreach ($this->_cardProperties[$key] as $property) {
+            $trees = ArrayHelper::getColumn($property->cmsContentProperty2trees, 'cms_tree_id');
+            if ($property->code === $code && (!$trees || in_array((int)$this->tree_id, array_map('intval', $trees), true))) {
+                $found[] = $property;
+            }
+        }
+
+        return count($found) > 1 ? false : ($found ? $found[0] : null);
+    }
+
+    private function cardPropertiesKey()
+    {
+        return (int)$this->cms_site_id.'-'.(int)$this->content_id.'-'.(int)$this->tree_id;
     }
 
     private function offerNameProperties()

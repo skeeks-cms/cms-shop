@@ -136,6 +136,9 @@ abstract class RecordPages implements PageSource
         if (($file = OwnPages::projectView($this->code(), $theme)) !== null) {
             $result[] = "Сейчас $page выводит файл проекта $file. Там, где назначен шаблон, этот файл не работает: то, чего в шаблоне нет, со страницы пропадёт";
         }
+        if (($file = OwnPages::projectView($this->code(), $theme, '_catalog')) !== null) {
+            $result[] = "Часть «catalog» выводит файл проекта $file: её вид и поведение — его, а не темы";
+        }
         if (($owner = OwnPages::projectController($this->code())) !== null) {
             $result[] = "Сейчас $page выводит свой код проекта ($owner): назначенный шаблон может не действовать";
         }

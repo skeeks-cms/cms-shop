@@ -99,10 +99,14 @@ class OwnPages
         return self::pageClass($source) && self::file(self::VIEWS[$source].'/_catalog', $theme) !== null ? null : 'установленная тема магазина его ещё не умеет, обновите skeeks/theme-unify-shop до 2.2.1.41 или новее';
     }
 
-    /** Файл проекта, который сейчас выводит страницу вместо темы; null — её выводит тема. */
-    public static function projectView(string $source, ?Theme $theme): ?string
+    /**
+     * Файл проекта, который сейчас выводит страницу вместо темы; null — её выводит тема.
+     *
+     * @param string $part view — вся штатная страница, _catalog — часть «catalog»
+     */
+    public static function projectView(string $source, ?Theme $theme, string $part = 'view'): ?string
     {
-        $file = self::file(self::VIEWS[$source].'/view', $theme);
+        $file = self::file(self::VIEWS[$source].'/'.$part, $theme);
         $path = $file === null ? '' : str_replace('\\', '/', (string)realpath($file));
 
         return $path === '' || strpos($path, '/theme-unify-shop') !== false ? null : ltrim(str_replace([str_replace('\\', '/', ROOT_DIR)], [''], str_replace('\\', '/', $file)), '/');

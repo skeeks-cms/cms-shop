@@ -321,6 +321,14 @@ cms/tests/site-settings-cache.php; использует изолированну
 - **current** называет RecordPages::currentId(). У бренда на странице коллекции — её бренд, выключенный или отсутствующий — 0, и список пустой. ShownProducts::find() принимает
   такой номер числом: код бренда бывает из одних цифр.
 
+## Права и поля в карточках списка
+
+- ProductPriceHelper::getUserShopDiscounts() не спрашивает checkAccess() о роли из defaultRoles без правила: ответ известен, а CmsManager ради первого вопроса
+  читает таблицы прав целиком. Остальные роли идут прежним путём. Включать enableCaching ради этого нельзя: отозванное право действовало бы до сброса кеша.
+- Метки карточки читает ShopCmsContentElement::getCardEnum(): в списке — одно поле, без описаний остальных. Раздел товара сверяется в памяти. Двух полей с одним
+  кодом у товара метод не разбирает и отдаёт выбор ядру. Вне списка (нет shareCardProperties()) путь прежний.
+- Испытания — в skeeks/cms-site-blocks: tests/stand/run.php rights,labels и mutate.php rights|labels.
+
 ## ID складов поставщиков в фильтре наличия
 
 ShopComponent::getSupplierStoreIds выбирает только id для штатного фильтра

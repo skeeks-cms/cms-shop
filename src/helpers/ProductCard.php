@@ -201,7 +201,7 @@ class ProductCard
     {
         $property = \Yii::$app->shop->cmsContentPropertyStiker;
 
-        return $property ? $this->infoModel->relatedPropertiesModel->getEnumByAttribute($property->code) : null;
+        return $property ? $this->infoModel->getCardEnum($property->code) : null;
     }
 
     /** @return bool кнопку решает правило товара с нулевой ценой, а не остаток */

@@ -162,10 +162,12 @@ class ProductPriceHelper extends Component
     static public function getUserShopDiscounts($userId = null)
     {
         $result = [];
+        $auth = \Yii::$app->authManager;
         foreach (self::getShopDiscounts() as $shopDiscount) {
             // Если роли не выбраны, то скидка недоступна
             foreach ($shopDiscount->cmsUserRoles as $role) {
-                if (\Yii::$app->authManager->checkAccess($userId, $role->name)) {
+                // Роль по умолчанию без правила checkAccess() разрешает каждому, но читает для этого все таблицы прав.
+                if (($role->rule_name === null && in_array($role->name, $auth->defaultRoles, true)) || $auth->checkAccess($userId, $role->name)) {
                     $result[$shopDiscount->id] = $shopDiscount;
                     break;
                 }
