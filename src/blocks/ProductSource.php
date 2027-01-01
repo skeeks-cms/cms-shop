@@ -387,12 +387,9 @@ final class ProductSource implements SourceInterface, CountedSource, CheckedPara
         // Блоку «популярные» или «новые» без отбора хватает верхних записей. Порядок однозначен, и все, кто выше границы, в выборке есть:
         // набралось нужное число — это и есть ответ полного запроса.
         $narrow = array_filter(array_keys($params), fn ($name) => in_array($name, ['ids', 'section', 'brand', 'collection', 'has'], true) || str_starts_with($name, 'filter-'));
-        $border = $column && !$narrow ? TopProductsDataProvider::border($column, \Yii::$app->db) : null;
-        if ($border !== null) {
-            $top = self::column((clone $query)->andWhere(['>', ShopCmsContentElement::tableName().".$column", $border])->limit($skip + $params['limit']));
-            if (count($top) === $skip + $params['limit']) {
-                return array_slice($top, $skip);
-            }
+        $top = $column && !$narrow ? TopProductsDataProvider::top($query, $column, $skip + $params['limit'], SORT_DESC, \Yii::$app->db) : null;
+        if ($top !== null) {
+            return array_slice($top, $skip);
         }
 
         return self::column($this->cut($query, $params));

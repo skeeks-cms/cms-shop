@@ -11,8 +11,12 @@ use yii\db\ActiveQuery;
  * «Популярные» и «новые» товары слайдера без перебора всего каталога.
  *
  * База сортирует все подходящие товары сайта ради первых пятнадцати. Здесь тот же запрос сначала ищет их среди верхних записей
- * таблицы: граница — значение порядка у записи номер WINDOW, она читается из индекса. Набралось нужное число товаров, и все их
- * значения разные — это и есть ответ полного запроса, до порядка. Во всех остальных случаях выполняется полный запрос.
+ * таблицы: граница — значение порядка у записи номер WINDOW, она читается из индекса. Не хватило — добирает товары с самим значением
+ * границы: у каталога, загруженного разом, оно одно на тысячи записей (пустая популярность, одно время). Не хватило и их — выполняется
+ * полный запрос.
+ *
+ * Равные товары идут по возрастанию номера. SQL их порядок не определяет, но так их на деле и отдаёт полный запрос: группировка по номеру,
+ * затем устойчивая сортировка.
  *
  * Решение принимается при загрузке списка, когда шаблон уже закончил менять запрос, порядок, предел и страницы.
  * Сам запрос не меняется: count(), all() и чтение условий в шаблоне работают как с обычным поставщиком.
@@ -85,6 +89,10 @@ class TopProductsDataProvider extends ActiveDataProvider
             return parent::prepareModels(); // товары изменились между двумя запросами
         }
         $this->_isTop = true;
+        $place = array_flip($ids);
+        usort($models, static function ($a, $b) use ($place) {
+            return $place[$a->id] <=> $place[$b->id];
+        });
 
         return $models;
     }
@@ -104,22 +112,39 @@ class TopProductsDataProvider extends ActiveDataProvider
         if (count($orders) !== 1 || current($orders) !== SORT_DESC || !in_array($column, ['show_counter', 'published_at'], true)) {
             return null;
         }
-        $limit = (int)$query->limit;
+
+        return self::top($query, $column, (int)$query->limit, SORT_ASC, $this->db ?: ShopCmsContentElement::getDb());
+    }
+
+    /**
+     * Первые $limit товаров запроса по убыванию $column, равные — по номеру в порядке $ties. Порядок самого запроса не учитывается.
+     *
+     * @return int[]|null null — среди верхних записей столько не набралось, нужен полный запрос
+     */
+    public static function top(ActiveQuery $query, $column, $limit, $ties, $db)
+    {
         $table = ShopCmsContentElement::tableName();
-        $db = $this->db ?: ShopCmsContentElement::getDb();
-        $border = self::border($column, $db);
-        if ($border === null) {
+        $border = (new \yii\db\Query())->select($column)->from($table)->orderBy([$column => SORT_DESC])->offset(self::WINDOW - 1)->limit(1)->one($db);
+        if (!$border) {
             return null; // записей меньше окна: полный запрос и так мал
         }
-        // На одно значение больше: равные на границе набора тоже видны.
-        $rows = (clone $query)->select(["$table.id", 'sx_top' => "$table.$column"])->andWhere(['>', "$table.$column", $border])
-            ->orderBy(["$table.$column" => SORT_DESC])->limit($limit + 1)
-            ->createCommand($db)->queryAll();
-        if (count($rows) <= $limit || count(array_unique(array_column($rows, 'sx_top'))) !== count($rows)) {
-            return null;
+        $border = $border[$column];
+        $name = "$table.$column";
+        // Сначала все, кто выше границы, затем сама граница. Пустое значение — последнее: выше него любые непустые.
+        $steps = [
+            [$border === null ? ['not', [$name => null]] : ['>', $name, $border], [$name => SORT_DESC, "$table.id" => $ties], ["$table.id", $name]],
+            [[$name => $border], ["$table.id" => $ties], ["$table.id"]],
+        ];
+        $ids = [];
+        foreach ($steps as [$where, $order, $select]) {
+            $rows = (clone $query)->select($select)->andWhere($where)->orderBy($order)->limit($limit - count($ids))->createCommand($db)->queryColumn();
+            $ids = array_merge($ids, array_map('intval', $rows));
+            if (count($ids) >= $limit) {
+                return $ids;
+            }
         }
 
-        return array_map('intval', array_column(array_slice($rows, 0, $limit), 'id'));
+        return null;
     }
 
     /**

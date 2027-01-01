@@ -428,7 +428,24 @@ try {
     // Равные значения на границе набора: пятый и шестой
     $top = $shown($widget('show_counter', SORT_DESC, 6), false);
     $db->createCommand('UPDATE {{%cms_content_element}} a JOIN {{%cms_content_element}} b ON b.id='.(int)$top[5].' SET a.show_counter=b.show_counter WHERE a.id='.(int)$top[4])->execute();
-    $same('равные значения на границе', false, $simple);
+    $same('равные значения на границе', true, $simple);
+    // Каталог загружен разом: популярности нет ни у кого, время у всех одно. Порядок равных у полного запроса — по возрастанию номера
+    $was = $db->createCommand('SELECT id, show_counter, published_at FROM {{%cms_content_element}}')->queryAll();
+    $few = (int)$top[1].','.(int)$top[4]; // популярность есть только у двух: они первые, остальные — по номеру
+    foreach (['show_counter' => ['NULL', '0', "IF(id IN ($few), 5, NULL)", 'IF(id % 7 = 0, 5, NULL)', 'IF(id % 400 = 0, id % 3, 1)'], 'published_at' => ['1700000000', '1700000000 + id % 2']] as $order => $values) {
+        foreach ($values as $value) {
+            $db->createCommand("UPDATE {{%cms_content_element}} SET $order=$value")->execute();
+            $same("$order=$value", true, static function () use ($widget, $order) { return $widget($order); });
+        }
+    }
+    // Товаров с самим значением границы не хватает: нужен полный запрос
+    $db->createCommand("UPDATE {{%cms_content_element}} SET show_counter=IF(active='Y' AND cms_site_id=$siteId, 1, 9)")->execute();
+    $same('все товары ниже границы', false, $simple);
+    foreach (array_chunk($was, 500) as $rows) {
+        $sql = ['show_counter' => '', 'published_at' => ''];
+        foreach ($rows as $row) { foreach ($sql as $name => $x) { $sql[$name] .= ' WHEN '.(int)$row['id'].' THEN '.($row[$name] === null ? 'NULL' : (int)$row[$name]); } }
+        $db->createCommand("UPDATE {{%cms_content_element}} SET show_counter=CASE id{$sql['show_counter']} END, published_at=CASE id{$sql['published_at']} END WHERE id IN (".implode(',', array_column($rows, 'id')).')')->execute();
+    }
     $same('выше границы значения разные', true, static function () use ($widget) { return $widget('show_counter', SORT_DESC, 3); });
 
     // Самое дешёвое предложение: ожидание считается по тем же данным в PHP, без запросов пакета
