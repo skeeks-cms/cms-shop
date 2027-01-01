@@ -679,9 +679,10 @@ class ShopComponent extends Component implements BootstrapInterface
     {
         if (!\Yii::$app->skeeks->site->shopSite->is_show_product_no_price) {
             // У товара с вариантами своей цены может не быть, покупатель видит цену вариантов: их проверяем, только если своей нет — это втрое дороже.
+            // «+ 0» — не искать цену по индексу: она читается у уже найденного товара, а MariaDB 10.5 ради этого условия перебирала бы цены всего каталога.
             // Цен у товара несколько: строки размножаются, запрос группируют по товару. Имя своё: проекты соединяют цены как pricesFilter сами.
             $activeQuery->joinWith('shopProduct as shopProduct');
-            $activeQuery->leftJoin(['ownPriceFilter' => 'shop_product_price'], ['and', 'ownPriceFilter.product_id = shopProduct.id', ['>', 'ownPriceFilter.price', 0]]);
+            $activeQuery->leftJoin(['ownPriceFilter' => 'shop_product_price'], ['and', 'ownPriceFilter.product_id = shopProduct.id', new Expression('ownPriceFilter.price + 0 > 0')]);
             $activeQuery->andWhere([
                 'or',
                 ['is not', 'ownPriceFilter.id', null],
@@ -690,7 +691,7 @@ class ShopComponent extends Component implements BootstrapInterface
                     ['shopProduct.product_type' => ShopProduct::TYPE_OFFERS],
                     'EXISTS (SELECT 1 FROM `shop_product` `pricedOffer`
                         INNER JOIN `cms_content_element` `pricedElement` ON `pricedElement`.`id` = `pricedOffer`.`id` AND `pricedElement`.`active` = \'Y\'
-                        INNER JOIN `shop_product_price` `offerPrice` ON `offerPrice`.`product_id` = `pricedOffer`.`id` AND `offerPrice`.`price` > 0
+                        INNER JOIN `shop_product_price` `offerPrice` ON `offerPrice`.`product_id` = `pricedOffer`.`id` AND `offerPrice`.`price` + 0 > 0
                         WHERE `pricedOffer`.`offers_pid` = `shopProduct`.`id`)',
                 ],
             ]);
