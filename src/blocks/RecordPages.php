@@ -60,7 +60,7 @@ abstract class RecordPages implements PageSource
     {
         $card = $this->source()->type(null, $context);
 
-        return Type::object($card->name, fn () => $card->fields() + $this->more() + ['text' => Type::html()->about('Полное описание, очищенное: без блоков, форм и скриптов. Как на штатной странице — часть {% part "text" %}; а поле годится, чтобы спросить, есть ли описание: {% if item.text %}')])
+        return Type::object($card->name, fn () => $card->fields() + $this->more() + ['text' => Type::html()->about('Полное описание, очищенное: без блоков, форм и скриптов. Как на штатной странице, с видео и блоками, — часть {% part "text" %}; а поле годится, чтобы спросить, есть ли описание: {% if item.text %}')])
             ->about($card->title)->hints(['description' => 'Полное описание — {% part "text" %}, краткое — item.intro', 'description_full' => 'Полное описание — {% part "text" %}'] + $this->moreHints() + array_diff_key($card->hints, ['text' => 1] + $this->more()));
     }
 
