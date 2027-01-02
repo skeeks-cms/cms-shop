@@ -178,6 +178,13 @@ final class ShopInserts implements InsertPlaces
         return (int)$context->page->idOf('brand');
     }
 
+    public function insertRecord(string $source, int $id): ?ActiveRecord
+    {
+        $model = ShopCmsContentElement::findOne($id);
+
+        return $model && $model->shopProduct ? $model : null;
+    }
+
     public function insertWarnings(string $place, ?Theme $theme): array
     {
         return PageInserts::warnings($place, $theme);
