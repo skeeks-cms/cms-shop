@@ -33,7 +33,7 @@ final class ShopInserts implements InsertPlaces
         $catalog = ['source' => '', 'when' => ['section', 'brand']];
 
         return [
-            PageInserts::PRODUCT_PRICE  => ['title' => 'товар: под ценой', 'isReloaded' => true] + $product,
+            PageInserts::PRODUCT_PRICE  => ['title' => 'товар: в колонке с ценой, под кнопкой корзины, кодом и ссылками на бренд', 'isReloaded' => true] + $product,
             PageInserts::PRODUCT_TEXT   => ['title' => 'товар: под характеристиками и описанием', 'isReloaded' => true] + $product, // у вида minimal оно в той же колонке
             PageInserts::PRODUCT_END    => ['title' => 'товар: в конце страницы'] + $product,
             PageInserts::CATALOG_TOP    => ['title' => 'раздел, подборка, бренд, коллекция: над списком'] + $catalog,
