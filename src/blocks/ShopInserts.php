@@ -36,9 +36,9 @@ final class ShopInserts implements InsertPlaces
             PageInserts::PRODUCT_PRICE  => ['title' => 'товар: в колонке с ценой, под кнопкой корзины, кодом и ссылками на бренд', 'isReloaded' => true] + $product,
             PageInserts::PRODUCT_TEXT   => ['title' => 'товар: под характеристиками и описанием', 'isReloaded' => true] + $product, // у вида minimal оно в той же колонке
             PageInserts::PRODUCT_END    => ['title' => 'товар: в конце страницы'] + $product,
-            PageInserts::CATALOG_TOP    => ['title' => 'раздел, подборка, бренд, коллекция: над списком'] + $catalog,
-            PageInserts::CATALOG_BOTTOM => ['title' => 'раздел, подборка, бренд, коллекция: под списком'] + $catalog,
-            PageInserts::CATALOG_AD     => ['title' => 'рекламная карточка внутри списка товаров или коллекций', 'isGrid' => true] + $catalog,
+            PageInserts::CATALOG_TOP    => ['title' => 'раздел, подборка, бренд, коллекция: над списком; список пуст — вставки нет'] + $catalog,
+            PageInserts::CATALOG_BOTTOM => ['title' => 'раздел, подборка, бренд, коллекция: под списком; список пуст — вставки нет'] + $catalog,
+            PageInserts::CATALOG_AD     => ['title' => 'рекламная карточка внутри списка товаров или коллекций; список пуст — карточки нет', 'isGrid' => true] + $catalog,
             PageInserts::SEARCH_EMPTY   => ['title' => 'поиск, где товаров не нашлось', 'source' => '', 'when' => []],
             PageInserts::NOT_FOUND      => ['title' => 'страница 404', 'source' => '', 'when' => []],
         ];
