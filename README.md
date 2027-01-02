@@ -73,6 +73,12 @@ Configuration app
 
 
 
+Магазин через API
+----------
+
+Порядок работы, от чтения сайта до одной публикации, — в `skeeks/cms-site-blocks`: [docs/shop-by-api.md](https://github.com/skeeks-cms/cms-site-blocks/blob/main/docs/shop-by-api.md).
+
+
 Pay systems
 ----------
 
