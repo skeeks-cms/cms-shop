@@ -180,7 +180,7 @@ class ListCards
         return ['off' => null, 'partly' => $partly];
     }
 
-    private static function shortName(string $path): string
+    public static function shortName(string $path): string
     {
         return ltrim(str_replace([str_replace('\\', '/', ROOT_DIR), '\\'], ['', '/'], str_replace('\\', '/', $path)), '/');
     }
