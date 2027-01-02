@@ -196,7 +196,11 @@ params['siteBlocks']['sources']. Без того пакета класс ник�
   помощник, а страница, где список виден, — попасть в ListCards::warnings() и listPages(). За разделы отвечает
   blocks\SectionLists (params siteBlocks.sectionLists). Число товаров своей карточки — из ProductCounts, как в блоке; штатная
   страница брендов считает иначе.
-Испытания — в cms-site-blocks: tests/stand/product.php, cards.php, rcards.php, product-rest.php, mutations-product.php,
+- Вставки в штатные страницы — места insert пакета блоков. Точки вывода зовут helpers\PageInserts: html(), wide(), around(). Имена мест и условия
+  (раздел, бренд, наличие, поле) — blocks\ShopInserts (params siteBlocks.insertPlaces). Вокруг списка и внутри него — только на страницах каталога,
+  у первого списка; реклама — в первой порции. Фильтр узнаётся по адресу (isFiltered()), поэтому работает и со своим видом каталога в проекте;
+  подборка — тоже фильтр, порядок и «в наличии» — нет. Новая точка в теме — ещё и строка в PageInserts::FILES: по ней API видит файл проекта.
+Испытания — в cms-site-blocks: tests/stand/product.php, inserts.php, cards.php, rcards.php, product-rest.php, mutations-product.php,
 mutations-signed.php, mutations-cards.php, mutations-rcards.php.
 
 ## Бренды, коллекции и числа товаров в блоках
